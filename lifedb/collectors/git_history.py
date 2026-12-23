@@ -5,13 +5,17 @@ import subprocess
 from contextlib import closing
 from pathlib import Path
 
-from lifedb.sources.commits import HASH, NAME, install, subject
-from lifedb.sources.storage import instant
+from ..sources.commits import HASH, NAME, install, subject
+from ..sources.storage import instant
 
 
-def _git(path, *args, missing_ok=False):
+def git(path, *args, public=False, missing_ok=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
+    if public:
+        # Anonymous HTTPS only. No personal URL rewriting, credential helpers or askpass.
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GCM_INTERACTIVE="Never")
+        env.pop("SSH_ASKPASS", None)
     result = subprocess.run(
         ["git", "--no-pager", "-C", str(path), *args],
         stdin=subprocess.DEVNULL,
@@ -27,11 +31,12 @@ def _git(path, *args, missing_ok=False):
     return result.stdout.decode("utf-8", errors="replace")
 
 
-def _history(repo, path, tip, origin):
+def history(repo, path, tip, origin):
     if not HASH.fullmatch(tip):
         raise ValueError("Invalid Git tip")
-    me = _git(path, "config", "--get", "user.email", missing_ok=True).strip().casefold()
-    log = _git(
+    public = origin == "public"
+    me = "" if public else git(path, "config", "--get", "user.email", missing_ok=True).strip().casefold()
+    log = git(
         path,
         "log",
         "--no-show-signature",
@@ -41,6 +46,7 @@ def _history(repo, path, tip, origin):
         "-z",
         tip,
         "--",
+        public=public,
     )
     parts = log.removesuffix("\0").split("\0")
     if len(parts) % 5 or parts[0] != tip:
@@ -65,15 +71,15 @@ def _history(repo, path, tip, origin):
 def import_local(directory: Path, repo: Path, alias: str):
     """Import the current HEAD of a trusted checkout. Preserve other aliases."""
 
-    from lifedb.mcp_common import connect_read_only
-    from lifedb.sources.storage import now
+    from ..mcp_common import connect_read_only
+    from ..sources.storage import now
 
     path = directory / "commits.sqlite"
     if not NAME.fullmatch(alias) or not (repo / ".git").exists():
         raise ValueError("Expected a repository root and a short alias")
     checked = now()
-    tip = _git(repo, "rev-parse", "--verify", "HEAD^{commit}").strip()
-    rows = _history(alias, repo, tip, "local")
+    tip = git(repo, "rev-parse", "--verify", "HEAD^{commit}").strip()
+    rows = history(alias, repo, tip, "local")
     if path.is_file():
         with closing(connect_read_only(path)) as db:
             for r in db.execute("SELECT * FROM commits WHERE repo != ?", (alias,)):

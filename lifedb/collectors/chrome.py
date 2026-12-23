@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from lifedb.sources.browsing import ensure_schema
+from ..sources.browsing import ensure_schema
 
 WEBKIT_EPOCH_US = 11644473600 * 1_000_000
 SECRET_PARAMS = re.compile(

@@ -26,35 +26,37 @@ class Source:
     help: dict
     hourly: tuple[str, str] | None = None
     millis: bool = False
+    definition: Callable | None = None
 
 
-def spec(define, fields, example):
+def indexed(name, filename, clock, stats, search, define, fields, example, hourly, millis=False):
     string = {"type": "string"}
     _, _, description, params, _, _ = define(string, {"since": string, "until": string})
-    return {"description": description, "parameters": params, "returns": fields, "example": example}
+    help = {"description": description, "parameters": params, "returns": fields, "example": example}
+    return Source(name, filename, clock, stats, search, help, hourly, millis, define)
 
 
 BUILTINS = (
-    Source(
+    indexed(
         "messages",
         "messages.sqlite",
         "Time sent",
         "SELECT count(*),max(sent_at) FROM messages",
         messages.search,
-        spec(
-            messages.definition,
-            "id, sent_at, platform, chat_id, sender_id, sender, sender_text?, quoted?, forwarded?, unattributed?",
-            "messages(keyword='看鸟', part='sender_text')",
-        ),
+        messages.definition,
+        "id, sent_at, platform, chat_id, sender_id, sender, sender_text?, quoted?, forwarded?, unattributed?",
+        "messages(keyword='看鸟', part='sender_text')",
         ("messages", "sent_at"),
     ),
-    Source(
+    indexed(
         "highlights",
         "highlights.sqlite",
         "Time highlighted, not time spent reading",
         "SELECT count(*),max(marked_ms) FROM highlights",
         highlights.search,
-        spec(highlights.definition, "id, marked_at, book, quote, note", "highlights(limit=3)"),
+        highlights.definition,
+        "id, marked_at, book, quote, note",
+        "highlights(limit=3)",
         ("highlights", "marked_ms"),
         True,
     ),
@@ -67,75 +69,71 @@ BUILTINS = (
         agents.HELP,
         ("dialogs", "at"),
     ),
-    Source(
+    indexed(
         "commits",
         "commits.sqlite",
         "Git committer time. Deployment time is unknown.",
         "SELECT count(*),max(committed_at) FROM commits",
         commits.search,
-        spec(
-            commits.definition,
-            "repo, sha, subject, origin, authored_at, committed_at, mine?",
-            "commits(date=yesterday)",
-        ),
+        commits.definition,
+        "repo, sha, subject, origin, authored_at, committed_at, mine?",
+        "commits(date=yesterday)",
         ("commits", "committed_at"),
     ),
-    Source(
+    indexed(
         "photos",
         "album.sqlite",
         "Capture time when present",
         f"SELECT count(*),max(captured) FROM {photos.TABLE}",
         photos.search,
-        spec(
-            photos.definition,
-            "id, taken_at?, kind, width, height, bytes, duration_ms?, favorite?",
-            "photos(dated=False)",
-        ),
+        photos.definition,
+        "id, taken_at?, kind, width, height, bytes, duration_ms?, favorite?",
+        "photos(dated=False)",
         (photos.TABLE, "captured"),
         True,
     ),
-    Source(
+    indexed(
         "browsing",
         "browsing.sqlite",
         "Time visited",
         "SELECT count(*),max(visited_at) FROM visits",
         browsing.search_browsing,
-        spec(browsing.tool_definition, "visited_at, title, url, device, search_term?", "browsing(limit=3)"),
+        browsing.tool_definition,
+        "visited_at, title, url, device, search_term?",
+        "browsing(limit=3)",
         ("visits", "visited_at"),
     ),
-    Source(
+    indexed(
         "music",
         "music.sqlite",
         "Play time. Rankings use snapshot dates.",
         "SELECT count(*),max(played_at) FROM plays",
         music.search_music,
-        spec(music.tool_definition, "played_at, song, artists, album or aggregates", "music(view='top')"),
+        music.tool_definition,
+        "played_at, song, artists, album or aggregates",
+        "music(view='top')",
         ("plays", "played_at"),
     ),
-    Source(
+    indexed(
         "transactions",
         "finance.sqlite",
         "Time of payment",
         "SELECT count(*),max(occurred_at) FROM transactions",
         transactions.search_transactions,
-        spec(
-            transactions.tool_definition,
-            "occurred_at, transaction_id, direction, amount_yuan and totals",
-            "transactions(date=yesterday)['totals']",
-        ),
+        transactions.tool_definition,
+        "occurred_at, transaction_id, direction, amount_yuan and totals",
+        "transactions(date=yesterday)['totals']",
         ("transactions", "occurred_at"),
     ),
-    Source(
+    indexed(
         "phone",
         "liferecord.sqlite",
         "Device event time. Status counts motion samples.",
         "SELECT count(*),max(t) FROM minutes",
         phone.search_liferecord,
-        spec(
-            phone.tool_definition,
-            "hour/day summaries or device events. Speech has no speaker attribution.",
-            "phone(date=yesterday,view='hours')",
-        ),
+        phone.tool_definition,
+        "hour/day summaries or device events. Speech has no speaker attribution.",
+        "phone(date=yesterday,view='hours')",
         ("minutes", "t"),
         True,
     ),

@@ -5,8 +5,9 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from components.desktop import album_metadata, album_usb, chrome
+from components.desktop import album_metadata, album_usb
 from lifedb import CodeMode, demo
+from lifedb.collectors import chrome
 from lifedb.sources import messages
 
 

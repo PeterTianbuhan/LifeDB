@@ -20,7 +20,7 @@
 - 已有含 `conversation_id, message_kind, content_json` 等字段的 LifeDB 消息库时，直接用 `python -m lifedb --data "$DB" index-chat --from-lifedb "$OLD_DB"`。保留原库并另选输出目录。转换跳过缺发送者、时间或可用文字的记录。这里没有聊天客户端采集器。
 - `python -m lifedb --data "$DB" index-git "$REPO" --alias "$NAME"` 读取当前 HEAD 的历史。重复运行按别名替换，其他仓库保留。只看提交，`mine` 是邮件地址匹配。
 - `python -m components.desktop.dialogs codex "$DB" "$FILE"`，可换成 `claude`，支持多个文件。按 ID 去重追加。读 .zst 在 Python 3.12 上另装 `zstandard`。自动遮盖可能漏掉敏感文字。
-- `python -m components.desktop.chrome "$PROFILES" "$DB"` 增量读取根目录下 Default 和 Profile 开头的配置目录。包含页面标题、网址、搜索词和可能的同步设备名。只读指定副本就不需要正在运行的浏览器。
+- `python -m lifedb.collectors.chrome "$PROFILES" "$DB"` 增量读取根目录下 Default 和 Profile 开头的配置目录。包含页面标题、网址、搜索词和可能的同步设备名。只读指定副本就不需要正在运行的浏览器。
 - `python -m components.desktop.wechat_bills "$XLSX" --root "$DB"` 另装 `openpyxl`。会在 `$DB/evidence` 保存账单原件和导入记录。多账户用稳定的 `--account` 标识。支出方向合计未扣除退款。
 - `python -m lifedb --data "$DB" index-phone "$RECORD_DATA"` 读取 `$RECORD_DATA/derived/YYYY-MM-DD/HH/`。只需完整目录副本。增量更新时会移除副本里已消失的小时。
 

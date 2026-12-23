@@ -11,7 +11,7 @@ from pathlib import Path
 
 from lifedb import demo
 from lifedb.code import CodeMode
-from lifedb.federation import Mount, load_mounts, respond
+from lifedb.federation import Hub, announce, manifest, respond
 from lifedb.registry import Registry
 
 JOIN = """hit = messages(part="sender_text", keyword=params["word"], fields=["id","sent_at"])["items"][0]
@@ -37,12 +37,25 @@ class Composition(unittest.TestCase):
                 ('2026-04-08',NULL), ('2026-04-09',NULL);
             """)
         self.remote = Registry(there / "fields.sqlite", there)
-        self.remote.register("shots", "album.sqlite", "photos", ["day"], "Local capture date")
+        self.remote.register("photos", "album.sqlite", "photos", ["day"], "Local capture date")
         self.base = [sys.executable, "-B", "-m", "lifedb"]
         self.command = self.base + ["--data", str(there), "--registry", str(self.remote.path), "serve-table"]
-        self.config = root / "mounts.json"
-        self.config.write_text(json.dumps({"photos": {"command": self.command, "table": "shots"}}))
-        self.catalog = Registry(self.here / "fields.sqlite", self.here, mounts=load_mounts(self.config))
+        self.config = root / "hub"
+        self.config.mkdir()
+        self.routes = self.config / "routes.json"
+        self.routes.write_text(json.dumps({"desk": self.command}))
+        self.hub = Hub(self.config)
+        self.publish = root / "send.json"
+        self.publish.write_text(
+            json.dumps(
+                {
+                    "command": self.base + ["--hub", str(self.config), "receive", "desk"],
+                    "clocks": {"photos": "day"},
+                }
+            )
+        )
+        self.hub.receive("desk", json.dumps(manifest(self.remote, {"photos": "day"})).encode())
+        self.catalog = Registry(self.here / "fields.sqlite", self.here, hub=self.hub)
         self.catalog.register("talk", "messages.sqlite", "messages", ["id", "sender_id"], "Participants")
         self.client = CodeMode(self.here, registry=self.catalog, readers="messages")
 
@@ -59,7 +72,8 @@ class Composition(unittest.TestCase):
         self.assertEqual(data["result"], ["阿禾", demo.DAY, 2])
         self.assertEqual([r["function"] for r in data["reads"]], ["messages", "select", "select"])
         self.assertEqual(
-            data["reads"][-1], dict(function="select", source="photos", rows=1, mounted=True, has_more=False)
+            data["reads"][-1],
+            dict(function="select", source="photos", rows=1, mounted=True, node="desk", has_more=False),
         )
         self.assertEqual(local_album.read_bytes(), original)
 
@@ -87,7 +101,7 @@ class Composition(unittest.TestCase):
             str(self.here),
             "--registry",
             str(self.catalog.path),
-            "--mounts",
+            "--hub",
             str(self.config),
             "--readers",
             "messages",
@@ -119,7 +133,7 @@ class Composition(unittest.TestCase):
         self.assertEqual(len(page["rows"][0]), 2)
         self.assertTrue(page["page"]["has_more"])
         q = 'select("photos",["day"], count=True,order_by=["-count","day"],compact=True,limit=1,offset={})'
-        remote_only = CodeMode(self.here, registry=Registry(None, self.here, mounts=self.catalog.mounts))
+        remote_only = CodeMode(self.here, registry=Registry(None, self.here, hub=self.hub))
         page = remote_only.execute(q.format(0))["result"]
         self.assertEqual(
             page,
@@ -174,26 +188,102 @@ class Composition(unittest.TestCase):
             self.client.execute("api_old()")
 
     def test_no_silent_fallback_when_offline_or_ambiguous(self):
-        offline = Mount((sys.executable, "-c", "raise SystemExit(1)"), "shots")
-        reg = Registry(self.catalog.path, self.here, mounts={"photos": offline})
-        self.assertFalse(reg.discover("tables")["tables"]["photos"]["available"])
-        self.assertEqual(reg.execute('select("talk", [], count=True)')["result"]["items"], [{"count": 4}])
+        self.routes.write_text(json.dumps({"desk": [sys.executable, "-c", "raise SystemExit(1)"]}))
+        info = self.client.discover("tables")["tables"]["photos"]
+        self.assertFalse(info["available"])
+        self.assertEqual(info["fields"], {"day": "TEXT"})
+        self.assertEqual(info["range"], {"field": "day", "from": demo.DAY, "to": "2026-04-09"})
+        self.assertEqual(
+            self.client.execute('select("talk", [], count=True)')["result"]["items"], [{"count": 4}]
+        )
         with self.assertRaisesRegex(ValueError, "photos failed"):
-            CodeMode(self.here, registry=reg, readers="photos").execute('select("photos",[],count=True)')
+            CodeMode(self.here, registry=self.catalog, readers="photos").execute(
+                'select("photos",[],count=True)'
+            )
+        self.routes.write_text(json.dumps({"desk": self.command}))
+        self.assertTrue(self.client.discover("tables")["tables"]["photos"]["available"])
+        local = Registry(self.catalog.path, self.here)
+        local.register("photos", "messages.sqlite", "messages", ["id"], "Collision")
         with self.assertRaisesRegex(ValueError, "Duplicate"):
-            Registry(self.catalog.path, self.here, mounts={"talk": offline}).snapshot()
+            self.catalog.snapshot()
+
+    def test_live_announcement_and_withdrawal(self):
+        # The same running coordinator picks up changes without a restart.
+        args = self.command[:-1] + ["--announce-to", str(self.publish)]
+        self.assertEqual(json.loads(subprocess.check_output(args + ["announce"])), {"accepted": 1})
+        subprocess.check_output(
+            args
+            + [
+                "register-source",
+                "dates",
+                "--file",
+                "album.sqlite",
+                "--table",
+                "photos",
+                "--fields",
+                "day",
+                "--description",
+                "Capture dates",
+            ]
+        )
+        self.assertIn("dates", self.client.discover("tables")["tables"])
+        self.assertEqual(
+            self.client.execute('select("dates",[],count=True)')["result"]["items"], [{"count": 3}]
+        )
+        subprocess.check_output(args + ["unregister-source", "dates"])
+        with self.assertRaisesRegex(ValueError, "Unknown registered source"):
+            self.client.execute('select("dates",["day"])')
+        self.assertTrue((self.remote.root / "album.sqlite").is_file())
+        self.remote.unregister("photos")
+        self.assertFalse(self.client.discover("tables")["tables"]["photos"]["available"])
+        with self.assertRaises(ValueError):
+            self.client.execute('select("photos",["day"])')
+        self.assertEqual(announce(self.remote, self.publish), {"accepted": 0})
+        self.assertNotIn("photos", self.client.discover("tables")["tables"])
+
+    def test_registration_identity_is_fixed_and_all_or_nothing(self):
+        self.routes.write_text(json.dumps({"desk": self.command, "other": self.command}))
+        data = manifest(self.remote, {})
+        self.hub.receive("other", json.dumps({"old": data["photos"]}).encode())
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.hub.receive("other", json.dumps({"new": data["photos"], **data}).encode())
+        self.assertEqual(set(self.catalog.snapshot().remote), {"old", "photos"})
+        for payload in [
+            {"photos": dict(data["photos"], command=["x"])},
+            {"photos": dict(data["photos"], node="other")},
+            {"bad.path": data["photos"]},
+        ]:
+            with self.assertRaises(ValueError):
+                self.hub.receive("desk", json.dumps(payload).encode())
+        with self.assertRaises(ValueError):
+            self.hub.receive("untrusted", b"{}")
+        self.assertEqual(set(self.catalog.snapshot().remote), {"old", "photos"})
+        self.routes.write_text("{}")
+        self.assertEqual(self.catalog.snapshot().remote, {})
+
+    def test_announcements_exclude_data_and_local_configuration(self):
+        self.remote.save("secret_api", "42", {}, "Private script")
+        payload = manifest(self.remote, {})
+        self.assertEqual(
+            payload, {"photos": {"description": "Local capture date", "fields": {"day": "TEXT"}}}
+        )
+        with self.assertRaises(ValueError):
+            manifest(self.remote, {"photos": "image"})
+        self.remote.register("photos", "album.sqlite", "photos", ["day", "image"], "Wider", replace=True)
+        with self.assertRaises(ValueError):
+            self.client.execute('select("photos",["day"])')
 
     def test_host_config_and_endpoint_reject_programs(self):
-        self.config.write_text('{"photos":{"command":"run me","table":"shots"}}')
+        self.routes.write_text('{"desk":"run me"}')
         with self.assertRaises(ValueError):
-            load_mounts(self.config)
+            self.hub.channels()
         for request in (
             dict(op="execute", code="1"),
             dict(op="describe", table="other"),
             dict(op="describe", code="1"),
             dict(op="select", fields=["day"], options={"sql": "1"}),
         ):
-            payload = json.dumps({"table": "shots", **request}).encode()
+            payload = json.dumps({"table": "photos", **request}).encode()
             with self.assertRaises(ValueError):
                 respond(self.remote, payload)
         self.assertIn("error", json.loads(subprocess.check_output(self.command, input=b"invalid")))

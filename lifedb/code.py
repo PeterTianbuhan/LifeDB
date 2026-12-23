@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import runtime
+from .access import Access, reader_scope
 from .catalog import HOURLY, SOURCES, functions
 from .mcp_common import LOCAL_TZ, connect_read_only
 from .sources import messages
@@ -58,7 +59,11 @@ class QueryRun(runtime.QueryRun):
     def overview(self, date=None, sources=None):
         self.charge()
         value = timeline(
-            self.backend.paths, self.now.date().isoformat() if date is None else date, sources, self.now
+            self.backend.paths,
+            self.now.date().isoformat() if date is None else date,
+            sources,
+            self.now,
+            hourly=HOURLY,
         )
         self.reads.append(
             {
@@ -84,7 +89,7 @@ class QueryRun(runtime.QueryRun):
 class CodeMode:
     def __init__(self, directory: Path, *, registry=None, readers=None):
         self.registry = registry
-        self.readers = runtime.reader_scope(registry, readers, SOURCES)
+        self.readers = reader_scope(registry, readers, SOURCES)
         root = Path(directory).expanduser().resolve(strict=True)
         if not root.is_dir():
             raise ValueError("Expected a directory of LifeDB indexes")
@@ -95,7 +100,7 @@ class CodeMode:
         }
 
     def access(self):
-        return runtime.Access(self.registry, self.readers, HOURLY)
+        return Access(self.registry, self.readers, HOURLY)
 
     def new_run(self):
         return QueryRun(self, functions(self.available()), access=self.access())

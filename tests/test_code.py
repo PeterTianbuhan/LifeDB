@@ -8,10 +8,11 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from components.desktop import chat_export, dialogs, git_history
+from components.desktop import chat_export, dialogs
 from experiments.queries import run
 from lifedb import CodeMode, demo
 from lifedb.catalog import SOURCES
+from lifedb.collectors import git_history
 from lifedb.sources import messages
 from lifedb.stdio import handle
 

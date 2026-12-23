@@ -8,8 +8,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import federation, host
 from .code import CodeMode
-from .federation import load_mounts, serve_table
 from .mcp_common import json_text
 from .registry import Registry
 from .stdio import serve
@@ -21,13 +21,13 @@ def main():
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     cli = argparse.ArgumentParser(prog="python -m lifedb")
-    cli.add_argument("--data", type=Path, help="Explicit directory of indexes")
-    cli.add_argument(
-        "--registry", type=Path, help="Opt into an explicit host-managed catalog outside the source tree"
-    )
-    cli.add_argument("--readers", help="Comma-separated names of explicitly enabled built-in sources")
-    cli.add_argument("--mounts", type=Path, help="Trusted local JSON file with named table endpoints")
+    host.options(cli)
     modes = cli.add_subparsers(dest="command", required=True)
+    modes.add_parser("announce", help="Publish this node's complete list of registered tables")
+    modes.add_parser("receive", help="Accept a registration from a trusted node").add_argument("name")
+    modes.add_parser("unregister-source", help="Remove a table grant, leaving its data intact").add_argument(
+        "name"
+    )
     modes.add_parser("demo", help="Generate fictional data and run one query")
     modes.add_parser("serve-table", help="Answer one table request on stdio, then exit")
     modes.add_parser("serve", help="Read-only MCP stdio")
@@ -57,6 +57,8 @@ def main():
                 "--from-lifedb", action="store_true", help="Read an existing LifeDB chat database directly"
             )
     args = cli.parse_args()
+    if host.control(cli, args):
+        return
     directory = args.data
     if args.command == "demo":
         from . import demo
@@ -68,14 +70,10 @@ def main():
         return
     if directory is None:
         cli.error("--data is required")
-    if args.command == "serve-table":
-        if args.registry is None or args.readers is not None or args.mounts is not None:
-            cli.error("serve-table requires only --data and --registry")
-        return serve_table(Registry(args.registry, directory), sys.stdin.buffer, sys.stdout.buffer)
-    if args.command in ("register-source", "save-query"):
+    if args.command in ("register-source", "unregister-source", "save-query"):
         if args.registry is None:
             cli.error("--registry is required for catalog changes")
-        registry = Registry(args.registry, directory, mounts=load_mounts(args.mounts))
+        registry = host.catalog(args)
         if args.command == "register-source":
             result = registry.register(
                 args.name,
@@ -85,11 +83,11 @@ def main():
                 args.description,
                 replace=args.replace,
             )
+        elif args.command == "unregister-source":
+            result = registry.unregister(args.name)
         else:
             # A first saved query may use only native or mounted tables.
-            catalog = (
-                registry if registry.path.exists() else Registry(None, directory, mounts=registry.mounts)
-            )
+            catalog = registry if registry.path.exists() else Registry(None, directory, hub=registry.hub)
             result = registry.save(
                 args.name,
                 args.script.read_text(encoding="utf8"),
@@ -98,6 +96,11 @@ def main():
                 run=CodeMode(directory, registry=catalog, readers=args.readers).new_run(),
                 replace=args.replace,
             )
+        if args.announce_to:
+            try:
+                result = {"source": result, **federation.announce(registry, args.announce_to)}
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                raise ValueError("Local change saved. Hub update failed. Retry announce.") from exc
     elif args.command.startswith("index-"):
         directory.mkdir(parents=True, exist_ok=True)
         if args.command == "index-chat":
@@ -116,7 +119,7 @@ def main():
                 with args.source.open(encoding="utf-8") as f:
                     result = messages.load(path, f)
         elif args.command == "index-git":
-            from components.desktop import git_history
+            from .collectors import git_history
 
             result = git_history.import_local(directory, args.source, args.alias)
         else:
@@ -124,9 +127,7 @@ def main():
 
             result = phone.collect(directory / "liferecord.sqlite", args.source)
     else:
-        registry = None
-        if args.registry or args.mounts:
-            registry = Registry(args.registry, directory, mounts=load_mounts(args.mounts))
+        registry = host.catalog(args)
         client = CodeMode(directory, registry=registry, readers=args.readers)
         if args.command == "serve":
             return serve(client)

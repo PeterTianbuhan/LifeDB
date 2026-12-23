@@ -42,7 +42,7 @@ def device_names(connection: sqlite3.Connection) -> dict[str, str]:
     return names
 
 
-def search_browsing(connection: sqlite3.Connection, args: dict) -> dict[str, Any]:
+def search_browsing(connection: sqlite3.Connection, args: dict, *, origin="local_index") -> dict[str, Any]:
     keyword = string_arg(args, "keyword", 200)
     host = string_arg(args, "host", 200)
     device = string_arg(args, "device", 80)
@@ -140,7 +140,7 @@ def search_browsing(connection: sqlite3.Connection, args: dict) -> dict[str, Any
             "to": span[1],
             "visits": span[2],
             "collected_at": collected,
-            "source": "local_index",
+            "source": origin,
         },
         "page": {
             "returned": len(items),

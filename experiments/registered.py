@@ -4,6 +4,7 @@ import json
 import tempfile
 from pathlib import Path
 
+from lifedb import CodeMode
 from lifedb.mcp_common import json_text
 from lifedb.registry import Registry
 from lifedb.sources.messages import load
@@ -27,9 +28,9 @@ def run():
             "Sender text only. Times use UTC+8.",
         )
         params = {"word": "看鸟", "since": "2026-04-08T00:00:00+08:00"}
-        inline = registry.execute("params=" + repr(params) + "\n" + WHO)
+        inline = CodeMode(root, registry=registry).execute("params=" + repr(params) + "\n" + WHO)
         registry.save("who", WHO, params, "Latest original mention per sender in this single-platform export")
-        reopened = Registry(registry.path, root)
+        reopened = CodeMode(root, registry=Registry(registry.path, root))
         saved = reopened.execute(f"api_who(**{params!r})")
         expected = {f"u{i % 7}": f"msg-{i:06d}" for i in range(0, 400, 4)}
         if saved["result"] != inline["result"] or saved["result"] != expected:

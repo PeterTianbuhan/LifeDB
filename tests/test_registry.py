@@ -25,7 +25,7 @@ class RegistryTest(unittest.TestCase):
               INSERT INTO visits VALUES ('a','lake',4,'private'), ('b','forest',1,'private'),('c','lake',2,'private');
             """)
         self.registry = Registry(self.root / "catalog.sqlite", self.root)
-        self.client = self.registry
+        self.client = CodeMode(self.root, registry=self.registry)
         self.registry.register(
             "walk", "fieldnotes.sqlite", "visits", ["id", "place", "birds"], "Bird sightings"
         )
@@ -85,7 +85,7 @@ class RegistryTest(unittest.TestCase):
     def test_api_persistence_and_isolation(self):
         self.registry.save("walks", self.body, {"place": "trial-placeholder"}, "Look up a place")
         self.assertNotIn(b"trial-placeholder", self.registry.path.read_bytes())
-        client = Registry(self.registry.path, self.root)
+        client = CodeMode(self.root, registry=Registry(self.registry.path, self.root))
         self.assertEqual(
             client.discover("api_walks")["details"]["api_walks"]["parameters"], {"place": "string"}
         )

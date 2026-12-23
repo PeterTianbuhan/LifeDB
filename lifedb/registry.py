@@ -11,6 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import runtime
+from .access import Access
 from .mcp_common import connect_read_only, int_arg, json_text
 
 SCHEMA = """
@@ -162,29 +163,12 @@ def select_page(
 class Registry:
     """An explicit local file outside the repository. Never scan for tables or executable files."""
 
-    def __init__(self, path: Path | None, root: Path, *, mounts=None):
+    def __init__(self, path: Path | None, root: Path, *, hub=None):
         self.path = Path(path).expanduser().absolute() if path is not None else None
-        self.mounts = {ident(k): v for k, v in (mounts or {}).items()}
-        for m in self.mounts.values():
-            ident(m.table)
+        self.hub = hub
         self.root = Path(root).expanduser().resolve(strict=True)
         if (self.path is not None and self.path.is_symlink()) or not self.root.is_dir():
             raise ValueError("Expected a local catalog and a directory of indexes")
-
-    def discover(self, query=""):
-        return runtime.Access(self, frozenset()).discover(
-            query,
-            {},
-            sources={},
-            unavailable=[],
-            usage="Use select and saved functions. today/yesterday are UTC+8. Check page.has_more.",
-        )
-
-    def new_run(self):
-        return runtime.QueryRun(None, {}, access=runtime.Access(self, frozenset()))
-
-    def execute(self, code):
-        return self.new_run().execute(code)
 
     def _write(self, table, row, replace):
         if self.path is None:
@@ -203,8 +187,8 @@ class Registry:
         return row[0]
 
     def register(self, name, file, table, fields, description, *, replace=False):
-        if self.path is None or name in self.mounts:
-            raise ValueError("Expected a writable local registry and a distinct table alias")
+        if self.path is None:
+            raise ValueError("Expected a writable local registry")
         path = self.root / filename(file)
         if path.resolve() == self.path.resolve():
             raise ValueError("The catalog cannot be its own source")
@@ -212,10 +196,20 @@ class Registry:
             schema = inspect_table(db, ident(table), field_list(fields))
         return self._write("datasets", (ident(name), file, table, json_text(schema), description), replace)
 
+    def unregister(self, name):
+        """Forget a local grant. Never modify the index."""
+        if self.path is None or not self.path.is_file():
+            raise ValueError("Missing registry")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            if db.execute("DELETE FROM datasets WHERE name=?", (ident(name),)).rowcount != 1:
+                raise ValueError("Unknown registered table")
+        return name
+
     def snapshot(self):
         tables, queries = {}, {}
+        nodes = self.hub.nodes() if self.hub is not None else []
         if self.path is None:
-            return Snapshot(tables, queries, self.mounts)
+            return Snapshot(tables, queries, nodes)
         with closing(connect_read_only(self.path)) as db:
             db.execute("BEGIN")
             for name, file, table, raw, description in db.execute("SELECT * FROM datasets ORDER BY name"):
@@ -234,7 +228,7 @@ class Registry:
                     row["description"],
                     readers,
                 )
-        return Snapshot(tables, queries, self.mounts)
+        return Snapshot(tables, queries, nodes)
 
     def save(self, name, body, example, description, *, replace=False, run=None):
         """Run the proposed API with real parameter types before saving. Do not store example values."""
@@ -247,7 +241,7 @@ class Registry:
                 raise ValueError("Use scalar API parameters")
             params[ident(k)] = kind
         name = ident(name)
-        run = run or self.new_run()
+        run = run or runtime.QueryRun(None, {}, access=Access(self, frozenset()))
         snapshot = run.access.snapshot
         if snapshot is None or run.access.readers is None:
             raise ValueError("Save a query with an explicitly scoped reader set")
@@ -259,10 +253,11 @@ class Registry:
 
 
 class Snapshot:
-    def __init__(self, tables, queries, mounts):
-        if tables.keys() & mounts.keys():
-            raise ValueError("Duplicate local and mounted table name")
-        self.tables, self.queries, self.mounts = tables, queries, mounts
+    def __init__(self, tables, queries, nodes):
+        self.tables, self.queries, self.nodes = tables, queries, nodes
+        self.remote = {name: node for node in nodes for name in node.tables}
+        if self.remote.keys() & tables.keys():
+            raise ValueError("Duplicate local and registered node table names")
 
     def describe(self):
         info = {
@@ -273,28 +268,11 @@ class Snapshot:
             }
             for name, (path, _, schema, description) in self.tables.items()
         }
-        if not self.mounts:
-            return info
-        # Leave healthy sources discoverable even when one of the other nodes is down.
-        deadline = time.monotonic() + 6
-
-        def describe_mount(mount):
-            try:
-                remote = mount.request("describe", timeout=deadline - time.monotonic())
-                if not isinstance(remote["fields"], dict) or not isinstance(remote["description"], str):
-                    raise ValueError("Invalid table description")
-                field_list(list(remote["fields"]))
-                return {
-                    "fields": remote["fields"],
-                    "description": remote["description"],
-                    "available": remote["available"] is True,
-                    "mounted": True,
-                }
-            except (ValueError, KeyError, TypeError):
-                return {"available": False, "mounted": True, "warning": "Table endpoint unavailable"}
-
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            info.update(zip(self.mounts, pool.map(describe_mount, self.mounts.values())))
+        if self.nodes:
+            deadline = time.monotonic() + 6
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for tables in pool.map(lambda node: node.describe(deadline), self.nodes):
+                    info.update(tables)
         return info
 
     def functions(self, readers):
@@ -310,21 +288,33 @@ class Snapshot:
                 result[name] = {"description": desc, "parameters": params, "required": list(params)}
         return result
 
-    def select(self, run, source, fields, **options):
-        runtime.bounded_json([source, fields, options], runtime.MAX_INPUT, "Arguments")
-        if not isinstance(source, str) or (source not in self.tables and source not in self.mounts):
-            raise ValueError("Unknown registered source. Check discover(query='tables').")
+    def read_local(self, source, fields, options):
+        """Local and remote reads check the current file against the same field grant."""
         if set(options) - {"where", "order_by", "limit", "offset", "compact", "count"}:
             raise ValueError("Check discover(query='select') for options")
+        path, table, schema, _ = self.tables[source]
+        try:
+            with closing(connect_read_only(path)) as db:
+                db.execute("BEGIN")
+                if inspect_table(db, table, schema) != schema:
+                    raise ValueError("Registered column types changed. Review the source before using it.")
+                page = select_page(db, table, schema, fields, **options)
+        except (sqlite3.Error, OSError) as exc:
+            raise ValueError("Registered source unavailable. Check schema and filters.") from exc
+        return page
+
+    def select(self, run, source, fields, **options):
+        runtime.bounded_json([source, fields, options], runtime.MAX_INPUT, "Arguments")
+        if not isinstance(source, str) or (source not in self.tables and source not in self.remote):
+            raise ValueError("Unknown registered source. Check discover(query='tables').")
         run.charge()
         trace = {"function": "select", "source": source, "error": True}
         run.reads.append(trace)
-        if source in self.mounts:
-            trace["mounted"] = True
+        if source in self.remote:
+            node = self.remote[source]
+            trace.update(mounted=True, node=node.name)
             try:
-                page = self.mounts[source].request(
-                    "select", fields=fields, options=options, timeout=run.deadline - time.monotonic()
-                )
+                page = node.select(source, fields, options, run.deadline - time.monotonic())
                 rows = page.get("rows" if options.get("compact") else "items")
                 if (
                     not isinstance(page.get("page"), dict)
@@ -336,17 +326,7 @@ class Snapshot:
             except ValueError as exc:
                 raise ValueError(f"Mounted source {source} failed. {exc}") from None
         else:
-            path, table, schema, _ = self.tables[source]
-            try:
-                with closing(connect_read_only(path)) as db:
-                    db.execute("BEGIN")
-                    if inspect_table(db, table, schema) != schema:
-                        raise ValueError(
-                            "Registered column types changed. Review the source before using it."
-                        )
-                    page = select_page(db, table, schema, fields, **options)
-            except (sqlite3.Error, OSError) as exc:
-                raise ValueError("Registered source unavailable. Check schema and filters.") from exc
+            page = self.read_local(source, fields, options)
         runtime.bounded_json(page, 512 * 1024, "Source page")
         trace.pop("error")
         trace.update(rows=len(page.get("items", page.get("rows", []))), has_more=page["page"]["has_more"])
