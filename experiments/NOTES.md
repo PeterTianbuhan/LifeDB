@@ -23,3 +23,5 @@
 只有实验里显式包上 `Measured` 的客户端会记录调用。每次 `discover` 或 `execute` 记一行，时间精确到小时。保留成功与否、耗时、读取器名、读取次数、已报告的行数、是否还有下一页和响应字节数。失败调用缺少读取明细，留空。写入失败计入 `dropped`。这里的行数是读取器交给脚本的行数，无法据此判断 SQLite 扫了几行。
 
 实验用临时目录，不保存查询、参数、结果正文或异常文本。即使只记统计量，也可能透露使用习惯。复盘时单独授权要查的列，用未开启记录的客户端读，避免把复盘本身算进去。
+
+宿主也可复用 [Usage](../lifedb/usage.py)。在私有目录里用 `initialize(path)` 建专用库。对同步调用使用 `usage = Usage(path)` 和 `usage.measure("execute", lambda: client.execute(code))`。MCP 路由在最外层包一次，传 `mcp=True`，从 `structuredContent` 读取统计。字节数按这一层的紧凑 JSON 计算，不含传输封装。默认的查询入口不会自动写日志。
