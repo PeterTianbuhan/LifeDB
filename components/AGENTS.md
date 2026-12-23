@@ -26,7 +26,7 @@
 
 ## 需要手机时
 
-LifeRecord 的 Android 客户端叫「生活记录」。只想改代码时，可以先用[模拟上传](../CONTRIBUTING.md)验证从接收到查询的过程。
+LifeRecord 的 Android 客户端叫「生活记录」。用[模拟上传测试](../tests/test_phone_to_query.py)可以在本机验证从接收到查询的过程。
 
 - **相册时间和尺寸**。手机授权 ADB 后，`python -m components.desktop.album_metadata --data "$DB" --serial "$SERIAL"` 只读媒体库字段，更新整份元数据快照。不会复制图片和视频。
 - **备份原件**。仅当使用者明确需要全量备份时，用 `python -m components.desktop.album_usb --root "$ARCHIVE" --adb adb --serial "$SERIAL"`。目标为单独的现有目录，会拷贝可见的照片和视频，检查剩余空间。再用 `python -m components.desktop.album_metadata --archive "$ARCHIVE" --serial "$SERIAL"` 补元数据。查询可直接指向 `$ARCHIVE/state`。两种索引分开放。
