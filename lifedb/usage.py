@@ -28,8 +28,12 @@ def _stats(data):
     if data is None:
         return (None,) * 5
     traces = data.get("reads", [])
+    names = {
+        "sql(" + r["source"] + ")" if r["function"] == "sql" and r.get("source") else r["function"]
+        for r in traces
+    }
     return (
-        ",".join(sorted({r["function"] for r in traces})),
+        ",".join(sorted(names)),
         sum(r.get("calls", 1) for r in traces),
         sum(r.get("rows", 0) for r in traces),
         any(r.get("has_more") for r in traces),

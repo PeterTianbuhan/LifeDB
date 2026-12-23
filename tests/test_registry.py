@@ -34,6 +34,21 @@ class RegistryTest(unittest.TestCase):
             """sql("SELECT id FROM walk WHERE place=:place ORDER BY birds DESC, id", params)["items"]"""
         )
 
+    def test_host_projection_does_not_grant_its_inputs(self):
+        from lifedb.registry import Snapshot
+
+        class Summary(Snapshot):
+            def projection(self, db, alias, name):
+                return f"SELECT length(secret) AS size FROM {alias}.visits", {"visits": ["secret"]}
+
+        snapshot = Summary({"summary": (self.source, "visits", {"size": "INTEGER"}, "")}, {}, [])
+        query = {"params": [], "limit": 10, "compact": False}
+        page = snapshot.read_local(snapshot.schemas, dict(query, statement="SELECT size FROM summary"))
+        self.assertEqual(page["items"][0]["size"], 7)
+        for sql in ("SELECT secret FROM summary", "SELECT secret FROM db0.visits"):
+            with self.assertRaises(ValueError):
+                snapshot.read_local(snapshot.schemas, dict(query, statement=sql))
+
     def test_only_registered_tables_need_no_builtins(self):
         # Copy only the query engine. The optional catalog, readers and collectors are absent.
         package = self.root / "lifedb"

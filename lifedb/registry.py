@@ -103,6 +103,8 @@ def query_cursor(db, statement, params, tables, views, used=None):
     def authorize(op, table, field, schema, via):
         if op == sqlite3.SQLITE_SELECT or op == sqlite3.SQLITE_FUNCTION and field in FUNCTIONS:
             return sqlite3.SQLITE_OK
+        if op == sqlite3.SQLITE_FUNCTION and field == "json_extract" and via in tables:
+            return sqlite3.SQLITE_OK
         if op == sqlite3.SQLITE_READ:
             if schema == "temp" and table in tables and field in tables[table]:
                 return sqlite3.SQLITE_OK
@@ -326,6 +328,14 @@ class Snapshot:
                 result[name] = {"description": desc, "parameters": params, "required": list(params)}
         return result
 
+    def projection(self, db, alias, name):
+        """Trusted host SQL and its input grants. Never accept definitions from a caller or index."""
+        _, table, fields, _ = self.tables[name]
+        if inspect_table(db, table, fields, alias) != fields:
+            raise ValueError("Registered schema changed. Review the source before using it.")
+        cols = ",".join(f'"{ident(key)}"' for key in fields)
+        return f'SELECT {cols} FROM {alias}."{ident(table)}"', {table: fields}
+
     def read_local(self, tables, query):
         """A new connection exposes only the named projections, even when files are shared."""
         try:
@@ -334,16 +344,15 @@ class Snapshot:
                 files, views = {}, {}
                 db.execute("BEGIN")
                 for name in tables:
-                    path, table, fields, _ = self.tables[name]
+                    path = self.tables[name][0]
                     if path not in files:
                         alias = files[path] = f"db{len(files)}"
                         db.execute(f"ATTACH DATABASE ? AS {alias}", (read_only_uri(path),))
                     alias = files[path]
-                    if inspect_table(db, table, fields, alias) != fields:
-                        raise ValueError("Registered schema changed. Review the source before using it.")
-                    cols = ",".join(f'"{key}"' for key in fields)
-                    db.execute(f'CREATE TEMP VIEW "{name}" AS SELECT {cols} FROM {alias}."{table}"')
-                    views.setdefault((alias, table), {})[name] = fields
+                    select, inputs = self.projection(db, alias, name)
+                    db.execute(f'CREATE TEMP VIEW "{ident(name)}" AS {select}')
+                    for table, columns in inputs.items():
+                        views.setdefault((alias, table), {})[name] = columns
                 cursor = query_cursor(db, query["statement"], query["params"], tables, views=views)
                 return sql_page(cursor, query["limit"], query["compact"])
         except (sqlite3.Error, MemoryError, OSError, OverflowError) as exc:

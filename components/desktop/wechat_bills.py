@@ -146,10 +146,19 @@ def parse_xlsx(data):
         book.close()
 
 
+TRANSACTIONS_SELECT = """SELECT account,transaction_id,occurred_at,direction,amount_fen,transaction_type,
+                 status,record_json,source_hash,exported_at FROM (
+            SELECT o.*,i.exported_at, ROW_NUMBER() OVER (
+              PARTITION BY o.account,o.transaction_id ORDER BY i.exported_at DESC,i.source_hash DESC
+            ) AS revision_rank FROM observations o JOIN imports i
+              ON o.account=i.account AND o.source_hash=i.source_hash
+          ) WHERE revision_rank=1"""
+
+
 def update_index(database, bill, source_hash, source_path, account):
     database.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(database)) as db, db:
-        db.executescript("""
+        db.executescript(f"""
         CREATE TABLE IF NOT EXISTS imports(
           account TEXT, source_hash TEXT, exported_at TEXT, source_path TEXT,
           imported_at TEXT, metadata_json TEXT, PRIMARY KEY(account,source_hash));
@@ -157,14 +166,7 @@ def update_index(database, bill, source_hash, source_path, account):
           account TEXT, source_hash TEXT, transaction_id TEXT, occurred_at TEXT,
           direction TEXT, amount_fen INTEGER, transaction_type TEXT, status TEXT,
           record_json TEXT, PRIMARY KEY(account,source_hash,transaction_id));
-        CREATE VIEW IF NOT EXISTS transactions AS
-          SELECT account,transaction_id,occurred_at,direction,amount_fen,transaction_type,
-                 status,record_json,source_hash,exported_at FROM (
-            SELECT o.*,i.exported_at, ROW_NUMBER() OVER (
-              PARTITION BY o.account,o.transaction_id ORDER BY i.exported_at DESC,i.source_hash DESC
-            ) AS revision_rank FROM observations o JOIN imports i
-              ON o.account=i.account AND o.source_hash=i.source_hash
-          ) WHERE revision_rank=1;
+        CREATE VIEW IF NOT EXISTS transactions AS {TRANSACTIONS_SELECT};
         CREATE INDEX IF NOT EXISTS observations_time ON observations(occurred_at);
         """)
         db.execute("BEGIN IMMEDIATE")

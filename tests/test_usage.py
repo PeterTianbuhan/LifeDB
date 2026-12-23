@@ -80,6 +80,7 @@ class UsageTest(unittest.TestCase):
 
     def test_review_uses_registered_sql_without_counting_itself(self):
         rows = run()
+        self.assertIn("sql(talk)", {r["readers"] for r in rows})
         self.assertEqual(
             [(r["calls"], r["reads"], r["reported_rows"]) for r in rows],
             [(8, 1, 50), (1, 8, 400), (1, 2, 100), (1, 1, 7)],
