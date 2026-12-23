@@ -221,6 +221,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(404, self.request("GET", route)[0])
         path = self.releases / (sha256 + ".apk")
         path.write_bytes(apk)
+        write_json_atomic(self.releases / "latest.json", dict(manifest, package="org.example.other"))
+        self.assertEqual(404, self.request("GET", route)[0])
+        write_json_atomic(self.releases / "latest.json", manifest)
         self.assertEqual(meta, json.loads(self.request("GET", route)[1]))
         for token in ("", READ):
             self.assertEqual(401, self.request("GET", route + "?token=" + UPLOAD, token=token)[0])

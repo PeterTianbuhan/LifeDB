@@ -1,9 +1,18 @@
+import os
 import hashlib, http.client, json, tempfile, threading, unittest
 from pathlib import Path
 from unittest.mock import patch
 from liferecord import album_relay as relay
 
 class RelayTest(unittest.TestCase):
+    def test_relay_directory(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(relay.relay_directory(), Path("relay"))
+            os.environ["STATE_DIRECTORY"] = "service"
+            self.assertEqual(relay.relay_directory(), Path("service"))
+            os.environ["LIFERECORD_RELAY_DATA"] = "chosen"
+            self.assertEqual(relay.relay_directory(), Path("chosen"))
+
     def test_scopes_capacity_and_ack(self):
         with tempfile.TemporaryDirectory() as d:
             push,pull='1'*64,'2'*64

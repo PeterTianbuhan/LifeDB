@@ -14,7 +14,10 @@ from lifedb import CodeMode
 from lifedb.sources import phone as liferecord_index
 
 
-class MobileToWorkTest(unittest.TestCase):
+class MobileToQueryTest(unittest.TestCase):
+    def execute(self, folder, code):
+        return CodeMode(folder).execute(code)["result"]
+
     def test_retry_search_and_daily_counts(self):
         fx = fixture.ServerTest()
         fx.setUp()
@@ -22,23 +25,30 @@ class MobileToWorkTest(unittest.TestCase):
         batch = fx.make_batch(datetime(2026, 11, 2, 15, tzinfo=fixture.TZ))
         self.assertEqual(fx.upload(*batch)[0], 200)
         fx.processor.run_once()
+        # A lost commit response makes the phone resend the entire batch.
+        status, body = fx.upload(*batch)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["already"], "committed")
         fx.processor.run_once()
         self.assertEqual(len(fx.heard), 1)
         status, body = fx.request("GET", "/v1/timeline/2026-11-02", token=fixture.READ)
         self.assertEqual(status, 200)
-        hour = json.loads(body)["items"][0]
+        hours = json.loads(body)["items"]
+        self.assertEqual(len(hours), 1)
+        hour = hours[0]
+        self.assertEqual(hour["notice_count"], 2)
+        self.assertEqual(hour["speech_lines"], 1)
         folder = Path(fx.temp.name).resolve()
         target = folder / "liferecord.sqlite"
         source = folder / "data"
         self.assertGreater(liferecord_index.collect(target, source)["hours_read"], 0)
         self.assertEqual(liferecord_index.collect(target, source)["hours_read"], 0)
-        api = CodeMode(folder)
-        result = api.execute("""
+        result = self.execute(folder, """
 day = timeline(date="2026-11-02", sources=["phone"])
 slot = day["items"][0]
 matches = phone(since=slot["since"], until=slot["until"], view="speech", keyword="组会")
 [slot, len(matches["items"])]
-""")["result"]
+""")
         slot, count = result
         self.assertEqual(slot["since"], hour["since"])
         for field in ("recorded_minutes", "speech_lines", "notice_count"):

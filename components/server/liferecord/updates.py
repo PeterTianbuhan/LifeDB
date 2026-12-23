@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import time
 
+from . import defaults
+
 MAX_APK = 64 * 1024 * 1024
 HEADERS = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
            "X-Content-Type-Options": "nosniff"}
@@ -17,7 +19,7 @@ def latest(folder: Path):
         source = json.loads((folder / "latest.json").read_bytes())
         sha, size = source["sha256"], source["size"]
         name, code = source["version_name"], source["version_code"]
-        if (source["package"] != "io.github.petertianbuhan.liferecord"
+        if (source["package"] != defaults.ANDROID_PACKAGE
                 or not re.fullmatch("[0-9a-f]{64}", sha)
                 or type(size) is not int or not 0 < size <= MAX_APK
                 or not re.fullmatch(r"\d{1,6}\.\d{1,6}\.\d{1,6}", name, re.ASCII)

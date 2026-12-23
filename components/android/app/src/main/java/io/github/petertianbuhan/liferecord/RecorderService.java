@@ -30,13 +30,13 @@ import java.util.List;
 public final class RecorderService extends Service implements
         AudioPipeline.Listener, MotionTracker.Listener, LocationTracker.Listener, PhoneStateTracker.Listener {
 
-    static final String ACTION_START = "io.github.petertianbuhan.liferecord.START";
-    static final String ACTION_STOP = "io.github.petertianbuhan.liferecord.STOP";
-    static final String ACTION_MARK = "io.github.petertianbuhan.liferecord.MARK";
-    static final String ACTION_NETWORK = "io.github.petertianbuhan.liferecord.NETWORK";
-    static final String ACTION_AUDIO = "io.github.petertianbuhan.liferecord.AUDIO";
-    static final String ACTION_APPLY = "io.github.petertianbuhan.liferecord.APPLY";
-    static final String ACTION_UPLOAD = "io.github.petertianbuhan.liferecord.UPLOAD";
+    static final String ACTION_START = BuildConfig.APPLICATION_ID + ".START";
+    static final String ACTION_STOP = BuildConfig.APPLICATION_ID + ".STOP";
+    static final String ACTION_MARK = BuildConfig.APPLICATION_ID + ".MARK";
+    static final String ACTION_NETWORK = BuildConfig.APPLICATION_ID + ".NETWORK";
+    static final String ACTION_AUDIO = BuildConfig.APPLICATION_ID + ".AUDIO";
+    static final String ACTION_APPLY = BuildConfig.APPLICATION_ID + ".APPLY";
+    static final String ACTION_UPLOAD = BuildConfig.APPLICATION_ID + ".UPLOAD";
 
     private static final String CHANNEL_STATUS = "status";
     private static final String CHANNEL_PROBLEM = "problem";
@@ -68,7 +68,7 @@ public final class RecorderService extends Service implements
     private LocationTracker location;
     private PhoneStateTracker phone;
     private ConnectionTracker connection;
-    static final String ACTION_USAGE="io.github.petertianbuhan.liferecord.USAGE";
+    static final String ACTION_USAGE = BuildConfig.APPLICATION_ID + ".USAGE";
     private PowerManager.WakeLock uploadLock;
     private String version = "";
     private int foregroundTypes;

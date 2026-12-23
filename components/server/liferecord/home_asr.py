@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 
+from . import defaults
 from .processor import Processor, adts_duration_ms, audio_start_ms
 from .store import BATCH_RE, Store
 
@@ -69,7 +70,7 @@ def main():
     items = json.loads(body)
     if not isinstance(items, list) or not 1 <= len(items) <= 24:
         raise ValueError("invalid batch")
-    processor = Processor(Store(Path(os.environ.get("LIFERECORD_DATA", "./data"))))
+    processor = Processor(Store(Path(os.environ.get("LIFERECORD_DATA", defaults.DATA))))
     created = errors = 0
     for item in items:
         try:

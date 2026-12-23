@@ -56,7 +56,7 @@ from typing import Optional
 from .asr import AsrConfig, make_transcriber
 from .battery import report as battery_report
 from .bundle import HourBundle, day_timeline
-from . import audio, photos, updates
+from . import audio, defaults, photos, updates
 from .processor import BackgroundWorker, Processor
 from .store import (
     BATCH_RE, FILE_RE, Store, append_jsonl_capped, cleanup_incoming, incoming_usage,
@@ -441,9 +441,8 @@ def make_handler(config: Config):
             length = self._length(MAX_FILE_BYTES)
             if length is None:
                 return
-            # The protocol note lists X-Sha256, and a value that is present must match.
-            # Commit still checks every file against the manifest. The header stays optional:
-            # the Android client is not in this repo, and the deployed server accepted PUTs without it.
+            # Uploader.java sends a per-file digest. Clients may defer verification
+            # to commit, which checks every file against the manifest.
             expected = self.headers.get("X-Sha256", "").strip().lower()
             target_dir = store.incoming / batch
             target_dir.mkdir(parents=True, exist_ok=True)
@@ -614,7 +613,7 @@ def make_handler(config: Config):
 
 def main(argv: Optional[list[str]] = None) -> None:
     parser = argparse.ArgumentParser(description="LifeRecord server")
-    parser.add_argument("--data", default=os.environ.get("LIFERECORD_DATA", "./data"))
+    parser.add_argument("--data", default=os.environ.get("LIFERECORD_DATA", defaults.DATA))
     parser.add_argument("--host", default=os.environ.get("LIFERECORD_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("LIFERECORD_PORT", "8787")))
     parser.add_argument("--tz", default=os.environ.get("LIFERECORD_TZ", "Asia/Shanghai"))

@@ -9,6 +9,11 @@ KEY=r"[a-f0-9]{64}"
 PART=KEY+r"\.[0-9]{6}"
 lock=threading.Lock()
 
+def relay_directory():
+    # systemd sets STATE_DIRECTORY for units with StateDirectory=, even under python -I.
+    return Path(os.environ.get("LIFERECORD_RELAY_DATA") or os.environ.get("STATE_DIRECTORY") or "./relay")
+
+
 def init(root):
     global store, hashes
     store=root
@@ -102,5 +107,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__=='__main__':
     os.umask(0o077)
-    init(Path(os.environ.get('LIFERECORD_RELAY_DATA','./relay')))
+    init(relay_directory())
     ThreadingHTTPServer(('127.0.0.1',18768),Handler).serve_forever()

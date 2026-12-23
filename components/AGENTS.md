@@ -26,12 +26,14 @@
 
 ## 需要手机时
 
+LifeRecord 的 Android 客户端叫「生活记录」。只想改代码时，可以先用[模拟上传](../CONTRIBUTING.md)验证从接收到查询的过程。
+
 - **相册时间和尺寸**。手机授权 ADB 后，`python -m components.desktop.album_metadata --data "$DB" --serial "$SERIAL"` 只读媒体库字段，更新整份元数据快照。不会复制图片和视频。
 - **备份原件**。仅当使用者明确需要全量备份时，用 `python -m components.desktop.album_usb --root "$ARCHIVE" --adb adb --serial "$SERIAL"`。目标为单独的现有目录，会拷贝可见的照片和视频，检查剩余空间。再用 `python -m components.desktop.album_metadata --archive "$ARCHIVE" --serial "$SERIAL"` 补元数据。查询可直接指向 `$ARCHIVE/state`。两种索引分开放。
 - **连续记录**。在 `components/android` 用 JDK 17、Gradle 9.5.1、Android SDK 37 运行 `gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug`。应用要求 Android 12 及以上。录音、定位、通知、应用使用记录等按需开启，先确认权限、涉及人员的同意和存储位置。上传需要自己的 HTTPS 地址和上传令牌。应用内自动相册备份还依赖单独配对的接收设备，这里的 USB 路径可以独立用。
 
 ## 需要接收手机上传时
 
-在 `components/server` 查阅 `deploy/liferecord.env.example`，用环境变量配置数据目录 `LIFERECORD_DATA` 和两个不同的随机令牌 `LIFERECORD_UPLOAD_TOKEN`、`LIFERECORD_READ_TOKEN`，各至少 24 个字符。运行 `python -m liferecord.app`，默认只监听回环地址。手机连接需要另配 HTTPS。读取令牌也可写入小时摘要。不要把令牌放进 URL。
+在 `components/server` 查阅 `deploy/liferecord.env.example`，用环境变量配置数据目录 `LIFERECORD_DATA` 和两个不同的随机令牌 `LIFERECORD_UPLOAD_TOKEN`、`LIFERECORD_READ_TOKEN`，各至少 24 个字符。运行 `python -m liferecord.app`，默认只监听回环地址。自行构建不同包名的 Android 应用时，若使用应用内更新，让接收端 `liferecord/defaults.py` 的 `ANDROID_PACKAGE` 与构建时的 applicationId 一致。手机连接需要另配 HTTPS。读取令牌也可写入小时摘要。不要把令牌放进 URL。
 
 音频默认由本地 SenseVoice 处理，依赖和模型路径见 `requirements.txt` 和 `liferecord/local_asr.py`。只收集不转写可设置 `LIFERECORD_ASR_BACKEND=api` 并留空 `LIFERECORD_ASR_BASE_URL`，原始音频仍会保存。配置外部转写地址会向该地址发送音频。可选的 `windows` 模式等外部转写结果，仓库未附带该工作机。进行服务端测试时安装 numpy，准备 ffmpeg，再运行 `python -m unittest discover -s tests`。
