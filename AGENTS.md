@@ -6,6 +6,8 @@
 
 ## 查询
 
+给 Agent 的简短说明见 [LifeDB Skill](skills/lifedb/SKILL.md)。
+
 用 Python 3.12 在仓库根目录创建虚拟环境并安装 `requirements.txt`。先用虚构数据验证。下面的 `$DB` 是一个新的空目录，在仓库之外。省略 demo 的 `--data` 会在退出时清理示例。
 
 ```sh
