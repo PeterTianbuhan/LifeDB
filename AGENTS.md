@@ -18,8 +18,8 @@ python -m lifedb --data "$DB" execute 'timeline(date="2026-04-08")'
 接 MCP 时把工作目录设为仓库根目录，命令用虚拟环境的 Python，参数依次是 `-m lifedb --data <索引目录的绝对路径> serve`。走 stdio。真实索引和 demo 分开放。
 
 1. `discover()` 列出当前能用的函数。`discover(query="sources")` 看各来源的时间含义，查具体函数名拿参数和示例。
-2. 有登记表时用 `discover(query="tables")` 查字段。远端表在数据所在端执行筛选和计数，条件会发往该端。若有 `status`，用 `execute(code="status()")` 检查各库是否可读、行数和最近时间。文件存在也可能缺表。`missing`、`unreadable` 和查到零条是三种情况。注意数据覆盖范围。
-3. 在一次 `execute` 里用 Python 子集组合查询，最后一行写能转成 JSON 的表达式。没有任意 SQL、文件或网络接口。每次最多 16 次读取，每个分页算一次，最后表达式最多 24 KiB。检查 `reads` 和 `page.has_more`，有下一页时保留原过滤条件。内置函数用 `cursor`，登记表用稳定排序和 `offset`。不同页、不同库可能在不同时间更新。
+2. 有登记表时用 `discover(query="tables")` 查字段。用 `sql("SELECT id FROM talk WHERE instr(sender_text, ?)", ["看鸟"])` 这样的参数化查询。同一节点的表可以 JOIN。远端表的 SQL 和参数会发给该节点。若有 `status`，用 `execute(code="status()")` 检查各库是否可读、行数和最近时间。文件存在也可能缺表。`missing`、`unreadable` 和查到零条是三种情况。注意数据覆盖范围。
+3. 在一次 `execute` 里用 Python 子集组合查询，最后一行写能转成 JSON 的表达式。SQL 只读登记列。脚本没有文件或网络接口。每次最多 16 次读取，每个分页算一次，最后表达式最多 24 KiB。检查 `reads` 和 `page.has_more`，有下一页时保留原过滤条件。内置函数用 `cursor`，登记表用稳定排序和 `LIMIT -1 OFFSET ?`。不同页、不同库可能在不同时间更新。
 4. 时间按 UTC+8，`today`、`yesterday` 是变量。时间范围含起点、不含终点。先用 `timeline` 定位时段，再用 `around` 联查相关记录。时间接近只能说明同时发生。
 
 例如要找谁自己提过看鸟，可以直接在来源里限定原话，再按消息 ID 批量取上下文。

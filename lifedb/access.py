@@ -144,14 +144,14 @@ class Access:
                     if name in sources:
                         sources[name] = {**sources[name], "table": info}
                     else:
-                        sources[name] = {**info, "via": "select"}
+                        sources[name] = {**info, "via": "sql"}
             extra = self.snapshot.functions(self.readers)
             if extra.keys() & details.keys():
                 raise ValueError("Conflicting query names")
             details = {**extra, **details}
             usage = (
-                "Use discover('tables') for select columns and availability. Check page.has_more. "
-                "Filters on mounted tables go to their hosts. 16 reads, 24 KiB result. "
+                "Use discover('tables') for SQL tables and availability. Check page.has_more. "
+                "Mounted queries and parameters go to the table's host. 16 reads, 24 KiB result. "
                 "today/yesterday use UTC+8. Check each table's clock."
             )
         return discover(

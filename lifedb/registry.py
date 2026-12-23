@@ -13,38 +13,49 @@ from pathlib import Path
 
 from . import runtime
 from .access import Access
-from .mcp_common import connect_read_only, int_arg, json_text
+from .mcp_common import connect_read_only, int_arg, json_text, read_only_uri
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS datasets(
   name TEXT PRIMARY KEY, filename TEXT NOT NULL, table_name TEXT NOT NULL,
   fields TEXT NOT NULL, description TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS dataset_names ON datasets(name COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS queries(
   name TEXT PRIMARY KEY, body TEXT NOT NULL, parameters TEXT NOT NULL, description TEXT NOT NULL,
   readers TEXT NOT NULL DEFAULT '[]');
 """
 TYPES = {"string": str, "integer": int, "number": float, "boolean": bool}
-OPS = {"=", "!=", "<", ">", "<=", ">=", "contains", "in", "is"}
-SELECT_HELP = {
-    "description": "Read declared columns from one registered table. discover('tables') lists fields. Filters run in SQLite. Use compact=True for column names once and rows as arrays.",
+SQL_HELP = {
+    "description": "Run one read-only SQLite query on registered tables on one host. See discover('tables'). For mounted tables the statement and parameters go to that host.",
+    "required": ["statement"],
     "parameters": {
-        "source": "registered name",
-        "fields": "list of column names",
-        "where": "AND of [field, operator, value], operators = != < <= > >= contains in is (null)",
-        "order_by": "list of fields, prefix - for descending. Include a unique tie breaker for paging.",
-        "limit": "1..200 default 50",
-        "offset": "0..10000000",
-        "compact": "bool",
-        "count": "true to count per group of fields. Use fields=[] for one total.",
+        "statement": "SELECT or WITH. Use registered table names. For paging use a stable ORDER BY and LIMIT -1 OFFSET ?.",
+        "params": "optional list for ? or dictionary for :name",
+        "limit": "page size 1..200, default 50. Check page.has_more before drawing conclusions.",
+        "compact": "true for columns and rows instead of items",
     },
-    "returns": "items and page (has_more, next_offset), or columns, rows and page",
-    "example": "select('notes',fields=['id'],where=[['body','contains','birds']],order_by=['-id'])",
+    "example": """sql("SELECT id FROM notes WHERE instr(body, ?) ORDER BY id DESC", ["birds"])""",
 }
+FUNCTIONS = frozenset(
+    """
+    abs avg coalesce count date datetime dense_rank first_value glob group_concat
+    hex ifnull iif instr julianday lag last_value lead length like lower ltrim max min
+    nullif rank replace round row_number rtrim strftime substr substring sum time
+    total trim typeof unixepoch upper
+""".split()
+)
+MAX_PAGE = 512 * 1024
 
 
 def ident(name):
     if not isinstance(name, str) or not re.fullmatch("[A-Za-z][A-Za-z0-9_]{0,62}", name):
         raise ValueError("Expected a simple column, table or source name")
+    return name
+
+
+def source_name(name):
+    if ident(name).lower().startswith("sqlite_"):
+        raise ValueError("Source names starting with sqlite_ are reserved")
     return name
 
 
@@ -69,96 +80,124 @@ def column(key, allowed):
     return '"' + ident(key) + '"'
 
 
-def scalar(v):
-    if v is None or type(v) in (bool, str, float) or type(v) is int and -(2**63) <= v < 2**63:
-        return v
-    raise ValueError("Expected a scalar filter value")
-
-
-def predicates(where, allowed):
-    if not isinstance(where, list) or len(where) > 32:
-        raise ValueError("Expected up to 32 filters")
-    sql, params = [], []
-    for item in where:
-        if not isinstance(item, (list, tuple)) or len(item) != 3:
-            raise ValueError("Use [field,operator,value]")
-        key, op, v = item
-        col = column(key, allowed)
-        if not isinstance(op, str) or op not in OPS:
-            raise ValueError("Unknown filter operator")
-        if op == "contains":
-            if not isinstance(v, str) or not v:
-                raise ValueError("contains needs nonempty text")
-            sql.append(f"instr({col},?) > 0")
-            params.append(v)
-        elif op == "in":
-            if not isinstance(v, list) or len(v) > 200:
-                raise ValueError("Use up to 200 values for in")
-            sql.append(f"{col} IN ({','.join('?' for _ in v)})")
-            params.extend(scalar(x) for x in v)
-        else:
-            if (op == "is") != (v is None):
-                raise ValueError("Use is with null only")
-            sql.append(f"{col} {op} ?")
-            params.append(scalar(v))
-    if len(params) > 900:
-        raise ValueError("Too many filter values")
-    return (" AND ".join(sql) or "1"), params
-
-
-def inspect_table(db, table, fields):
+def inspect_table(db, table, fields, schema="main"):
     # A schema change must not turn a quoted, missing column into a string literal.
     if (
         table.lower().startswith("sqlite_")
         or not db.execute(
-            "SELECT 1 FROM pragma_table_list WHERE schema='main' AND name=? AND type='table'", (table,)
+            "SELECT 1 FROM pragma_table_list WHERE schema=? AND name=? AND type='table'", (schema, table)
         ).fetchone()
     ):
         raise ValueError("Expected an ordinary SQLite table")
-    types = {r[0]: r[1] for r in db.execute("SELECT name,type FROM pragma_table_info(?)", (table,))}
+    types = {r[0]: r[1] for r in db.execute("SELECT name,type FROM pragma_table_info(?,?)", (table, schema))}
     if not set(fields) <= types.keys():
         raise ValueError("Registered fields do not match the local table")
     return {k: types[k] for k in fields}
 
 
-def select_page(
-    db, table, allowed, fields, *, where=None, order_by=None, limit=50, offset=0, compact=False, count=False
-):
-    if type(count) is not bool:
-        raise ValueError("count must be boolean")
-    fields = [] if count and fields == [] else field_list(fields)
-    cols = ",".join("t." + column(k, allowed) for k in fields)
-    limit = int_arg({"limit": limit}, "limit", 50, 1, 200)
-    offset = int_arg({"offset": offset}, "offset", 0, 0, 10_000_000)
-    if type(compact) is not bool:
+def query_cursor(db, statement, params, tables, views, used=None):
+    """SQLite resolves identifiers. Only host-created views may read the attached files."""
+
+    names = {name.lower(): name for name in tables}
+
+    def authorize(op, table, field, schema, via):
+        if op == sqlite3.SQLITE_SELECT or op == sqlite3.SQLITE_FUNCTION and field in FUNCTIONS:
+            return sqlite3.SQLITE_OK
+        if op == sqlite3.SQLITE_READ:
+            if schema == "temp" and table in tables and field in tables[table]:
+                return sqlite3.SQLITE_OK
+            grants = views.get((schema, table))
+            # count(*) may also generate a column-less read without a view name.
+            if grants and not field:
+                return sqlite3.SQLITE_OK
+            via = names.get(via.lower()) if via else None
+            if grants and field in grants.get(via, ()):
+                if used is not None:
+                    used.add(via)
+                return sqlite3.SQLITE_OK
+        return sqlite3.SQLITE_DENY
+
+    deadline = time.monotonic() + 8
+    db.set_progress_handler(lambda: time.monotonic() > deadline, 10000)
+    db.execute("PRAGMA query_only=ON")
+    db.setconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE, True)
+    db.setconfig(sqlite3.SQLITE_DBCONFIG_DQS_DML, False)
+    db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_PAGE)
+    db.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, 64)
+    db.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 64)
+    db.setlimit(sqlite3.SQLITE_LIMIT_COMPOUND_SELECT, 16)
+    db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 900)
+    db.setlimit(sqlite3.SQLITE_LIMIT_VDBE_OP, 100000)
+    db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+    db.set_authorizer(authorize)
+    return db.execute(statement, params)
+
+
+class NamedBindings(dict):
+    """SQLite silently ignores extra keys. Never forward them to another host."""
+
+    def __init__(self, params):
+        super().__init__(params)
+        self.unused = set(params)
+
+    def __getitem__(self, key):
+        self.unused.discard(key)
+        return super().__getitem__(key)
+
+
+def resolve(tables, query):
+    """Prepare against empty tables. No files are opened and no query is sent during routing."""
+    runtime.bounded_json(query, runtime.MAX_INPUT, "Arguments")
+    if not isinstance(query, dict) or set(query) != {"statement", "params", "limit", "compact"}:
+        raise ValueError("Check discover('sql') for arguments")
+    statement, params = query["statement"], query["params"]
+    if not isinstance(statement, str) or not re.match(r"\s*(select|with)\b", statement, re.I):
+        raise ValueError("Expected one SELECT or WITH query")
+    if isinstance(params, dict):
+        params = NamedBindings(params)
+    elif not isinstance(params, (list, tuple)):
+        raise ValueError("Bind values using a list or dictionary")
+    int_arg(query, "limit", 50, 1, 200)
+    if type(query["compact"]) is not bool:
         raise ValueError("compact must be a boolean")
-    if order_by is None:
-        order_by = []
-    if not isinstance(order_by, list) or len(order_by) > 8 or any(not isinstance(k, str) for k in order_by):
-        raise ValueError("Expected a list of ordering fields")
-    if offset and not order_by:
-        raise ValueError("Supply a stable order_by for pagination")
-    group = ""
-    if count:
-        if any(k.lower() == "count" for k in fields):
-            raise ValueError("count is reserved for the aggregate")
-        group = f" GROUP BY {cols}" if cols else ""
-        cols = (cols + "," if cols else "") + 'COUNT(*) AS "count"'
-        fields = [*fields, "count"]
-    order = [
-        column(k.removeprefix("-"), fields if count else allowed) + (" DESC" if k.startswith("-") else " ASC")
-        for k in order_by
-    ]
-    clause, args = predicates([] if where is None else where, allowed)
-    sql = f'SELECT {cols} FROM main."{ident(table)}" AS t WHERE {clause}{group}'
-    if order:
-        sql += " ORDER BY " + ",".join(order)
-    rows = db.execute(sql + " LIMIT ? OFFSET ?", [*args, limit + 1, offset]).fetchall()
-    more = len(rows) > limit
-    page = {"has_more": more, "next_offset": offset + limit if more else None}
-    if compact:
-        return {"columns": fields, "rows": [list(row) for row in rows[:limit]], "page": page}
-    return {"items": [dict(zip(fields, row)) for row in rows[:limit]], "page": page}
+    used = set()
+    try:
+        with closing(sqlite3.connect(":memory:")) as db:
+            # Project a placeholder through each view. SQLite then reports the originating
+            # view even for JOIN ... USING where no result column names the joined table.
+            db.execute("CREATE TABLE _empty (value)")
+            for name, fields in tables.items():
+                cols = ",".join(f'value AS "{ident(key)}"' for key in fields)
+                db.execute(f'CREATE TEMP VIEW "{name}" AS SELECT {cols} FROM main._empty')
+            views = {("main", "_empty"): {name: ("value",) for name in tables}}
+            query_cursor(db, "EXPLAIN " + statement, params, tables, views, used)
+    except (sqlite3.Error, MemoryError, OverflowError) as exc:
+        raise ValueError(f"Check SQL against discover('tables'). {exc}") from None
+    if isinstance(params, NamedBindings) and params.unused:
+        raise ValueError("Pass only parameters used in the SQL statement")
+    if not used:
+        raise ValueError("Query a registered table")
+    return {name: tables[name] for name in sorted(used)}
+
+
+def sql_page(cursor, limit, compact):
+    fields = [item[0] for item in cursor.description]
+    if len(set(k.lower() for k in fields)) != len(fields):
+        raise ValueError("Use AS for unique output column names")
+    rows, size, more = [], 0, False
+    for row in cursor:
+        if len(rows) == limit:
+            more = True
+            break
+        item = list(row) if compact else dict(zip(fields, row))
+        if any(isinstance(v, bytes) for v in row):
+            raise ValueError("Use hex() or length() for binary values")
+        size += len(json_text(item).encode())
+        if size > MAX_PAGE:
+            raise ValueError("Source page too large. Select fewer rows or columns.")
+        rows.append(item)
+    page = {"columns": fields, "rows": rows} if compact else {"items": rows}
+    return {**page, "page": {"has_more": more}}
 
 
 class Registry:
@@ -195,7 +234,9 @@ class Registry:
             raise ValueError("The catalog cannot be its own source")
         with closing(connect_read_only(path)) as db:
             schema = inspect_table(db, ident(table), field_list(fields))
-        return self._write("datasets", (ident(name), file, table, json_text(schema), description), replace)
+        return self._write(
+            "datasets", (source_name(name), file, table, json_text(schema), description), replace
+        )
 
     def unregister(self, name):
         """Forget a local grant. Never modify the index."""
@@ -257,7 +298,9 @@ class Snapshot:
     def __init__(self, tables, queries, nodes):
         self.tables, self.queries, self.nodes = tables, queries, nodes
         self.remote = {name: node for node in nodes for name in node.tables}
-        if self.remote.keys() & tables.keys():
+        self.schemas = {name: spec[2] for name, spec in tables.items()}
+        self.schemas.update({name: node.tables[name]["fields"] for name, node in self.remote.items()})
+        if len({k.lower() for k in self.schemas}) != len(tables) + len(self.remote):
             raise ValueError("Duplicate local and registered node table names")
 
     def describe(self):
@@ -277,54 +320,66 @@ class Snapshot:
         return info
 
     def functions(self, readers):
-        result = {"select": SELECT_HELP}
+        result = {"sql": SQL_HELP}
         for name, (_, params, desc, required) in self.queries.items():
             if required <= (readers or frozenset()):
                 result[name] = {"description": desc, "parameters": params, "required": list(params)}
         return result
 
-    def read_local(self, source, fields, options):
-        """Local and remote reads check the current file against the same field grant."""
-        if set(options) - {"where", "order_by", "limit", "offset", "compact", "count"}:
-            raise ValueError("Check discover(query='select') for options")
-        path, table, schema, _ = self.tables[source]
+    def read_local(self, tables, query):
+        """A new connection exposes only the named projections, even when files are shared."""
         try:
-            with closing(connect_read_only(path)) as db:
+            with closing(sqlite3.connect(":memory:", uri=True, cached_statements=0)) as db:
+                db.execute("PRAGMA trusted_schema=OFF")
+                files, views = {}, {}
                 db.execute("BEGIN")
-                if inspect_table(db, table, schema) != schema:
-                    raise ValueError("Registered column types changed. Review the source before using it.")
-                page = select_page(db, table, schema, fields, **options)
-        except (sqlite3.Error, OSError) as exc:
-            raise ValueError("Registered source unavailable. Check schema and filters.") from exc
-        return page
+                for name in tables:
+                    path, table, fields, _ = self.tables[name]
+                    if path not in files:
+                        alias = files[path] = f"db{len(files)}"
+                        db.execute(f"ATTACH DATABASE ? AS {alias}", (read_only_uri(path),))
+                    alias = files[path]
+                    if inspect_table(db, table, fields, alias) != fields:
+                        raise ValueError("Registered schema changed. Review the source before using it.")
+                    cols = ",".join(f'"{key}"' for key in fields)
+                    db.execute(f'CREATE TEMP VIEW "{name}" AS SELECT {cols} FROM {alias}."{table}"')
+                    views.setdefault((alias, table), {})[name] = fields
+                cursor = query_cursor(db, query["statement"], query["params"], tables, views=views)
+                return sql_page(cursor, query["limit"], query["compact"])
+        except (sqlite3.Error, MemoryError, OSError, OverflowError) as exc:
+            raise ValueError(
+                "Query refused or source unavailable. Check fields, size and execution time."
+            ) from exc
 
-    def select(self, run, source, fields, **options):
-        runtime.bounded_json([source, fields, options], runtime.MAX_INPUT, "Arguments")
-        if not isinstance(source, str) or (source not in self.tables and source not in self.remote):
-            raise ValueError("Unknown registered source. Check discover(query='tables').")
+    def sql(self, run, statement, params=(), *, limit=50, compact=False):
         run.charge()
-        trace = {"function": "select", "source": source, "error": True}
+        query = dict(statement=statement, params=params, limit=limit, compact=compact)
+        tables = resolve(self.schemas, query)
+        source = ", ".join(tables)
+        node = self.remote.get(next(iter(tables)))
+        if any(self.remote.get(name) is not node for name in tables):
+            raise ValueError("Query each host separately and combine the results in the script")
+        trace = {"function": "sql", "source": source, "error": True}
         run.reads.append(trace)
-        if source in self.remote:
-            node = self.remote[source]
+        if node is not None:
             trace.update(mounted=True, node=node.name)
             try:
-                page = node.select(source, fields, options, run.deadline - time.monotonic())
-                rows = page.get("rows" if options.get("compact") else "items")
+                page = node.sql(tables, query, run.deadline - time.monotonic())
+                rows = page.get("rows" if compact else "items")
                 if (
                     not isinstance(page.get("page"), dict)
                     or type(page["page"].get("has_more")) is not bool
                     or not isinstance(rows, list)
-                    or len(rows) > 200
+                    or len(rows) > limit
                 ):
                     raise ValueError("Malformed response")
             except ValueError as exc:
                 raise ValueError(f"Mounted source {source} failed. {exc}") from None
         else:
-            page = self.read_local(source, fields, options)
-        runtime.bounded_json(page, 512 * 1024, "Source page")
+            page = self.read_local(tables, query)
+        runtime.bounded_json(page, MAX_PAGE, "Source page")
         trace.pop("error")
-        trace.update(rows=len(page.get("items", page.get("rows", []))), has_more=page["page"]["has_more"])
+        trace.update(rows=len(page["rows" if compact else "items"]), has_more=page["page"]["has_more"])
         return page
 
     def invoke(self, run, recipe, kwargs):
@@ -337,7 +392,7 @@ class Snapshot:
             raise ValueError("Saved query requires readers not enabled here")
         # Never inherit a broader set of readers from the caller, or bind other saved programs.
         native = run.access.native(run, readers)
-        result = run.evaluate(body, {**native, "select": partial(self.select, run)}, params=kwargs)
+        result = run.evaluate(body, {**native, "sql": partial(self.sql, run)}, params=kwargs)
         runtime.bounded_json(result, runtime.MAX_RESULT, "Saved query result")
         return result
 
@@ -349,6 +404,6 @@ class Snapshot:
             return invoke
 
         return {
-            "select": partial(self.select, run),
+            "sql": partial(self.sql, run),
             **{k: bind(v) for k, v in self.queries.items() if v[3] <= (readers or frozenset())},
         }

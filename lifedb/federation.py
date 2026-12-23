@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .mcp_common import LOCAL_TZ, connect_read_only, json_text
-from .registry import column, field_list, ident, inspect_table
+from .registry import MAX_PAGE, column, field_list, ident, inspect_table, resolve, source_name
 
 MAX_REQUEST = 24 * 1024
 MAX_REPLY = 520 * 1024
@@ -44,7 +44,7 @@ def send(argv, request, timeout=10):
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
         raise ValueError("Node unavailable or malformed reply") from None
     if not isinstance(reply, dict) or not isinstance(reply.get("result"), dict):
-        raise ValueError("Request refused. Check the node's catalog, permissions and filters.")
+        raise ValueError("Request refused. Check the node's catalog, permissions and SQL.")
     return reply["result"]
 
 
@@ -75,7 +75,7 @@ def validate(tables):
     if not isinstance(tables, dict) or len(tables) > 128:
         raise ValueError("Invalid table catalog")
     for name, desc in tables.items():
-        ident(name)
+        source_name(name)
         if not isinstance(desc, dict) or set(desc) - {"fields", "description", "range"}:
             raise ValueError("Unexpected table metadata")
         if not isinstance(desc.get("description"), str) or not isinstance(desc.get("fields"), dict):
@@ -121,7 +121,7 @@ class Node:
         try:
             reply = send(self.argv, {"op": "status"}, deadline - time.monotonic())
             current = reply["tables"]
-            if not isinstance(current, dict):
+            if not isinstance(current, dict) or reply.get("sql") is not True:
                 raise ValueError("Invalid node status")
         except (ValueError, KeyError):
             current = None
@@ -138,12 +138,8 @@ class Node:
             result[name] = item
         return result
 
-    def select(self, name, fields, options, timeout):
-        return send(
-            self.argv,
-            dict(op="select", table=name, fields=fields, options=options, schema=self.tables[name]["fields"]),
-            timeout,
-        )
+    def sql(self, tables, query, timeout):
+        return send(self.argv, dict(op="sql", tables=tables, query=query), timeout)
 
 
 class Hub:
@@ -168,6 +164,7 @@ class Hub:
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS directory(name TEXT PRIMARY KEY,node TEXT,info TEXT)")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS table_names ON directory(name COLLATE NOCASE)")
             db.execute("DELETE FROM directory WHERE node=?", (node,))
             # A name collision rolls back the whole announcement, including the DELETE.
             db.executemany(
@@ -189,27 +186,21 @@ class Hub:
 
 def respond(registry, payload):
     """Both node and coordinator use the same read-only table implementation."""
-    from .runtime import MAX_INPUT, bounded_json
+    from .runtime import bounded_json
 
     if len(payload) > MAX_REQUEST or registry.hub is not None:
         raise ValueError("Invalid table request")
     req = json.loads(payload)
     snap = registry.snapshot()
     if req == {"op": "status"}:
-        return {"tables": snap.describe()}
-    if not isinstance(req, dict) or set(req) != {"op", "table", "fields", "options", "schema"}:
-        raise ValueError("Only node status and table selection are supported")
-    name = req["table"]
-    if (
-        req["op"] != "select"
-        or ident(name) not in snap.tables
-        or not isinstance(req["options"], dict)
-        or req["schema"] != snap.tables[name][2]
-    ):
+        return {"tables": snap.describe(), "sql": True}
+    if not isinstance(req, dict) or set(req) != {"op", "tables", "query"} or req["op"] != "sql":
+        raise ValueError("Only node status and registered SQL queries are supported")
+    tables = resolve(snap.schemas, req["query"])
+    if tables != req["tables"]:
         raise ValueError("Unknown table or stale registration")
-    bounded_json([name, req["fields"], req["options"]], MAX_INPUT, "Arguments")
-    page = snap.read_local(name, req["fields"], req["options"])
-    bounded_json(page, 512 * 1024, "Source page")
+    page = snap.read_local(tables, req["query"])
+    bounded_json(page, MAX_PAGE, "Source page")
     return page
 
 

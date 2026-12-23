@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from lifedb import demo
 from lifedb.code import CodeMode
@@ -15,9 +16,9 @@ from lifedb.federation import Hub, announce, manifest, respond
 from lifedb.registry import Registry
 
 JOIN = """hit = messages(part="sender_text", keyword=params["word"], fields=["id","sent_at"])["items"][0]
-who = select("talk", ["sender_id"], where=[["id","=",hit["id"]]])["items"][0]
+who = sql("SELECT sender_id FROM talk WHERE id=?", [hit["id"]])["items"][0]
 day = hit["sent_at"][:10]
-photos = select("photos", [], where=[["day","=",day]], count=True)
+photos = sql("SELECT count(*) AS count FROM photos WHERE day=?", [day])
 [who["sender_id"], day, photos["items"][0]["count"]]"""
 
 
@@ -70,10 +71,10 @@ class Composition(unittest.TestCase):
         original = local_album.read_bytes()
         data = self.client.execute(JOIN.replace('params["word"]', '"看鸟"'))
         self.assertEqual(data["result"], ["阿禾", demo.DAY, 2])
-        self.assertEqual([r["function"] for r in data["reads"]], ["messages", "select", "select"])
+        self.assertEqual([r["function"] for r in data["reads"]], ["messages", "sql", "sql"])
         self.assertEqual(
             data["reads"][-1],
-            dict(function="select", source="photos", rows=1, mounted=True, node="desk", has_more=False),
+            dict(function="sql", source="photos", rows=1, mounted=True, node="desk", has_more=False),
         )
         self.assertEqual(local_album.read_bytes(), original)
 
@@ -122,7 +123,7 @@ class Composition(unittest.TestCase):
         response = json.loads(subprocess.check_output(args + ["execute", 'api_by_day(word="望远镜")']))
         self.assertEqual(response["result"], ["阿禾", demo.DAY, 2])
         locked = CodeMode(self.here, registry=self.catalog)
-        self.assertEqual(set(locked.discover()["functions"]), {"select", "around"})
+        self.assertEqual(set(locked.discover()["functions"]), {"sql", "around"})
         with self.assertRaises(ValueError):
             locked.execute('api_by_day(word="望远镜")')
         self.assertIn("api_by_day", self.client.discover()["functions"])
@@ -132,25 +133,25 @@ class Composition(unittest.TestCase):
         self.assertEqual(page["columns"], ["id", "sender"])
         self.assertEqual(len(page["rows"][0]), 2)
         self.assertTrue(page["page"]["has_more"])
-        q = 'select("photos",["day"], count=True,order_by=["-count","day"],compact=True,limit=1,offset={})'
+        q = 'sql("SELECT day, count(*) AS count FROM photos GROUP BY day ORDER BY count DESC, day LIMIT -1 OFFSET ?", [{}], compact=True, limit=1)'
         remote_only = CodeMode(self.here, registry=Registry(None, self.here, hub=self.hub))
         page = remote_only.execute(q.format(0))["result"]
         self.assertEqual(
             page,
-            dict(columns=["day", "count"], rows=[[demo.DAY, 2]], page=dict(has_more=True, next_offset=1)),
+            dict(columns=["day", "count"], rows=[[demo.DAY, 2]], page=dict(has_more=True)),
         )
         self.assertEqual(remote_only.execute(q.format(1))["result"]["rows"], [["2026-04-09", 1]])
         self.assertEqual(
-            remote_only.execute('select("photos", [],count=True,where=[["day","=","never"]])')["result"][
-                "items"
-            ],
+            remote_only.execute('sql("SELECT count(*) AS count FROM photos WHERE day=?", ["never"])')[
+                "result"
+            ]["items"],
             [{"count": 0}],
         )
         for q in (
-            'select("photos",["image"])',
-            'select("photos",[],count=True,where=[["image","is",None]])',
-            'select("photos",["day"],order_by=["image"])',
-            'select("photos",["day"],count=True,order_by=["image"])',
+            'sql("SELECT image FROM photos")',
+            'sql("SELECT count(*) FROM photos WHERE image IS NULL")',
+            'sql("SELECT day FROM photos ORDER BY image")',
+            'sql("SELECT day,count(*) FROM photos GROUP BY day ORDER BY image")',
             "messages(fields=[])",
             'messages(fields=["id","id"])',
         ):
@@ -161,7 +162,12 @@ class Composition(unittest.TestCase):
         self.assertEqual(
             self.client.discover("timeline")["details"]["timeline"]["parameters"]["sources"], ["messages"]
         )
-        for code in ('timeline(sources=["phone"])', "status()", "browsing()", 'select("talk",["sent_at"])'):
+        for code in (
+            'timeline(sources=["phone"])',
+            "status()",
+            "browsing()",
+            'sql("SELECT sent_at FROM talk")',
+        ):
             with self.subTest(code=code), self.assertRaises(ValueError):
                 self.client.execute(code)
         self.catalog.save(
@@ -170,7 +176,7 @@ class Composition(unittest.TestCase):
         wider = CodeMode(self.here, registry=self.catalog, readers=["messages", "phone"])
         self.assertEqual(set(wider.execute("api_hours()")["result"]), {"messages"})
         with self.assertRaisesRegex(ValueError, "budget"):
-            wider.execute('for i in range(6):\n    api_hours()\n    select("talk",["id"])\n1')
+            wider.execute('for i in range(6):\n    api_hours()\n    sql("SELECT id FROM talk")\n1')
 
     def test_old_catalog_migration_is_explicit_and_keeps_reader_scope_empty(self):
         with closing(sqlite3.connect(self.catalog.path)) as db, db:
@@ -194,11 +200,12 @@ class Composition(unittest.TestCase):
         self.assertEqual(info["fields"], {"day": "TEXT"})
         self.assertEqual(info["range"], {"field": "day", "from": demo.DAY, "to": "2026-04-09"})
         self.assertEqual(
-            self.client.execute('select("talk", [], count=True)')["result"]["items"], [{"count": 4}]
+            self.client.execute('sql("SELECT count(*) AS count FROM talk")')["result"]["items"],
+            [{"count": 4}],
         )
         with self.assertRaisesRegex(ValueError, "photos failed"):
             CodeMode(self.here, registry=self.catalog, readers="photos").execute(
-                'select("photos",[],count=True)'
+                'sql("SELECT count(*) AS count FROM photos")'
             )
         self.routes.write_text(json.dumps({"desk": self.command}))
         self.assertTrue(self.client.discover("tables")["tables"]["photos"]["available"])
@@ -228,16 +235,17 @@ class Composition(unittest.TestCase):
         )
         self.assertIn("dates", self.client.discover("tables")["tables"])
         self.assertEqual(
-            self.client.execute('select("dates",[],count=True)')["result"]["items"], [{"count": 3}]
+            self.client.execute('sql("SELECT count(*) AS count FROM dates")')["result"]["items"],
+            [{"count": 3}],
         )
         subprocess.check_output(args + ["unregister-source", "dates"])
-        with self.assertRaisesRegex(ValueError, "Unknown registered source"):
-            self.client.execute('select("dates",["day"])')
+        with self.assertRaisesRegex(ValueError, "no such table"):
+            self.client.execute('sql("SELECT day FROM dates")')
         self.assertTrue((self.remote.root / "album.sqlite").is_file())
         self.remote.unregister("photos")
         self.assertFalse(self.client.discover("tables")["tables"]["photos"]["available"])
         with self.assertRaises(ValueError):
-            self.client.execute('select("photos",["day"])')
+            self.client.execute('sql("SELECT day FROM photos")')
         self.assertEqual(announce(self.remote, self.publish), {"accepted": 0})
         self.assertNotIn("photos", self.client.discover("tables")["tables"])
 
@@ -247,11 +255,14 @@ class Composition(unittest.TestCase):
         self.hub.receive("other", json.dumps({"old": data["photos"]}).encode())
         with self.assertRaises(sqlite3.IntegrityError):
             self.hub.receive("other", json.dumps({"new": data["photos"], **data}).encode())
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.hub.receive("other", json.dumps({"Photos": data["photos"]}).encode())
         self.assertEqual(set(self.catalog.snapshot().remote), {"old", "photos"})
         for payload in [
             {"photos": dict(data["photos"], command=["x"])},
             {"photos": dict(data["photos"], node="other")},
             {"bad.path": data["photos"]},
+            {"sqlite_table": data["photos"]},
         ]:
             with self.assertRaises(ValueError):
                 self.hub.receive("desk", json.dumps(payload).encode())
@@ -271,7 +282,55 @@ class Composition(unittest.TestCase):
             manifest(self.remote, {"photos": "image"})
         self.remote.register("photos", "album.sqlite", "photos", ["day", "image"], "Wider", replace=True)
         with self.assertRaises(ValueError):
-            self.client.execute('select("photos",["day"])')
+            self.client.execute('sql("SELECT day FROM photos")')
+
+    def test_cross_host_join_rejected_before_sending_anything(self):
+        with patch("lifedb.federation.send") as send:
+            with self.assertRaisesRegex(ValueError, "each host"):
+                self.client.execute('sql("SELECT id FROM talk JOIN photos ON id=day WHERE day=?", ["date"])')
+            with self.assertRaisesRegex(ValueError, "each host"):
+                self.client.execute(
+                    'sql("SELECT id FROM (SELECT id, id AS day FROM talk) JOIN photos USING(day)")'
+                )
+            with self.assertRaisesRegex(ValueError, "only parameters"):
+                self.client.execute(
+                    'sql("SELECT day FROM photos WHERE day=:day", {"day":"date", "extra":"omit"})'
+                )
+            answer = self.client.execute(
+                'sql("WITH photos AS (SELECT id FROM talk) SELECT count(*) AS n FROM photos")'
+            )
+            self.assertEqual(answer["result"]["items"], [{"n": 4}])
+            send.assert_not_called()
+
+    def test_join_on_a_single_remote_and_old_node_status(self):
+        self.remote.register("dates", "album.sqlite", "photos", ["day"], "Dates")
+        self.hub.receive("desk", json.dumps(manifest(self.remote, {})).encode())
+        data = self.client.execute(
+            'sql("SELECT count(*) AS n FROM photos JOIN dates USING(day) WHERE day=:day", {"day":"2026-04-08"})'
+        )
+        self.assertEqual(data["result"]["items"], [{"n": 4}])
+        self.assertEqual(len(data["reads"]), 1)
+        self.assertEqual(data["reads"][0]["node"], "desk")
+        with patch("lifedb.federation.send", return_value={"tables": self.remote.snapshot().describe()}):
+            self.assertFalse(self.client.discover("tables")["tables"]["photos"]["available"])
+
+    def test_node_rechecks_schema_and_statement(self):
+        tables = {"photos": {"day": "TEXT"}}
+        query = dict(statement="SELECT count(*) AS n FROM photos", params=[], limit=1, compact=False)
+        request = dict(op="sql", tables=tables, query=query)
+        self.assertEqual(respond(self.remote, json.dumps(request).encode())["items"], [{"n": 3}])
+        for change in (
+            dict(op="select"),
+            dict(tables={}),
+            dict(tables={"photos": {"day": "INTEGER"}}),
+            dict(query=dict(query, statement="SELECT length(image) FROM photos")),
+            dict(query=dict(query, statement="SELECT count(*) FROM photos JOIN db0.photos")),
+            dict(query=dict(query, statement="DELETE FROM photos")),
+            dict(query=dict(query, limit=201)),
+            dict(query=dict(query, params=["x" * 17000])),
+        ):
+            with self.subTest(fields=list(change)), self.assertRaises(ValueError):
+                respond(self.remote, json.dumps({**request, **change}).encode())
 
     def test_host_config_and_endpoint_reject_programs(self):
         self.routes.write_text('{"desk":"run me"}')

@@ -1,9 +1,13 @@
-p = select("talk", fields=["sender_id", "id"],
-           where=[["sender_text","contains",params["word"]], ["sent_at",">=",params["since"]]],
-           order_by=["-sent_at","-id"],limit=200)
+p = sql("""
+    WITH hits AS (
+        SELECT sender_id, id, row_number() OVER (
+            PARTITION BY sender_id ORDER BY sent_at DESC, id DESC
+        ) AS n
+        FROM talk
+        WHERE sent_at >= :since AND instr(sender_text, :word)
+    )
+    SELECT sender_id, id FROM hits WHERE n = 1
+""", params, limit=200)
 if p["page"]["has_more"]:
     raise ValueError("Narrow the time window")
-latest = {}
-for row in p["items"]:
-    latest.setdefault(row["sender_id"],row["id"])
-latest
+{r["sender_id"]: r["id"] for r in p["items"]}

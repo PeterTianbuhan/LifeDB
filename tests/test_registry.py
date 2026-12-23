@@ -7,11 +7,9 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
 
 from experiments.registered import run
 from lifedb import CodeMode
-from lifedb.mcp_common import connect_read_only
 from lifedb.registry import Registry
 from lifedb.stdio import handle
 
@@ -32,7 +30,9 @@ class RegistryTest(unittest.TestCase):
         self.registry.register(
             "walk", "fieldnotes.sqlite", "visits", ["id", "place", "birds"], "Bird sightings"
         )
-        self.body = """select("walk",["id"],where=[["place","=",params["place"]]],order_by=["-birds","id"])["items"]"""
+        self.body = (
+            """sql("SELECT id FROM walk WHERE place=:place ORDER BY birds DESC, id", params)["items"]"""
+        )
 
     def test_only_registered_tables_need_no_builtins(self):
         # Copy only the query engine. The optional catalog, readers and collectors are absent.
@@ -55,8 +55,8 @@ from lifedb import CodeMode
 from lifedb.registry import Registry
 reg = Registry(root / "catalog.sqlite", root)
 db = CodeMode(root, registry=reg)
-assert set(db.discover()["functions"]) == {"around", "select"}
-reg.save("birds", 'select("walk", ["birds"], order_by=["id"])["items"]', {}, "Birds", run=db.new_run())
+assert set(db.discover()["functions"]) == {"around", "sql"}
+reg.save("birds", 'sql("SELECT birds FROM walk ORDER BY id")["items"]', {}, "Birds", run=db.new_run())
 assert db.execute("api_birds()")["result"] == [{"birds": 4}, {"birds": 1}, {"birds": 2}]
 assert set(db.discover("sources")["sources"]) == {"walk"}
 """,
@@ -66,55 +66,103 @@ assert set(db.discover("sources")["sources"]) == {"walk"}
         )
 
     def test_sql_projection_and_paging(self):
-        opened = set()
-
-        def connect(path):
-            db = connect_read_only(path)
-            if path.samefile(self.source):
-
-                def authorizer(op, table, col, *_):
-                    if op == sqlite3.SQLITE_READ and table == "visits":
-                        opened.add(col)
-                    return sqlite3.SQLITE_OK
-
-                db.set_authorizer(authorizer)
-            return db
-
-        with patch("lifedb.registry.connect_read_only", side_effect=connect):
-            data = self.client.execute(
-                'select("walk",["id"],where=[["birds",">",1]],order_by=["id"],compact=True,limit=1)'
-            )["result"]
-        self.assertEqual(opened, {"id", "birds"})
-        self.assertEqual(data, dict(columns=["id"], rows=[["a"]], page=dict(has_more=True, next_offset=1)))
+        q = "SELECT id FROM walk WHERE birds > ? ORDER BY id LIMIT -1 OFFSET ?"
+        data = self.client.execute(f"sql({q!r}, [1,0], compact=True, limit=1)")["result"]
+        self.assertEqual(data, dict(columns=["id"], rows=[["a"]], page=dict(has_more=True)))
+        data = self.client.execute(f"sql({q!r}, [1,1], limit=1)")["result"]
+        self.assertEqual(data, dict(items=[{"id": "c"}], page=dict(has_more=False)))
         self.assertEqual(
-            self.client.execute('select("walk",["id"],where=[["birds",">",1]],order_by=["id"],offset=1)')[
-                "result"
-            ]["items"],
-            [{"id": "c"}],
+            self.client.execute('sql("SELECT * FROM walk ORDER BY id LIMIT 1")')["result"]["items"],
+            [{"id": "a", "place": "lake", "birds": 4}],
         )
 
+    def test_join_across_files_and_distinct_grants(self):
+        with closing(sqlite3.connect(self.root / "trips.sqlite")) as db, db:
+            db.executescript(
+                "CREATE TABLE trips(place TEXT, cost INTEGER); INSERT INTO trips VALUES('lake',9);"
+            )
+        self.registry.register("trip", "trips.sqlite", "trips", ["place"], "Destinations")
+        self.registry.register("ids", "fieldnotes.sqlite", "visits", ["id"], "Only IDs")
+        stmt = """
+            SELECT trip.place, sum(w.birds) AS total FROM walk AS w
+            JOIN ids USING (id) JOIN trip ON w.place=trip.place
+            WHERE instr(w.place,:word) OR instr(w.id,:word)
+            GROUP BY trip.place
+        """
+        answer = self.client.execute(f'sql({stmt!r}, {{"word":"a"}})')
+        self.assertEqual(answer["result"]["items"], [{"place": "lake", "total": 6}])
+        self.assertEqual(answer["reads"][0]["source"], "ids, trip, walk")
+        for field in ("ids.place", "trip.cost"):
+            with self.assertRaises(ValueError):
+                self.client.execute(
+                    f'sql("SELECT {field} FROM ids JOIN walk USING(id) JOIN trip USING(place)")'
+                )
+
+    def test_single_read_only_statement_and_bound_values(self):
+        payload = "lake' OR 1=1 --"
+        data = self.client.execute(f'sql("SELECT id FROM walk WHERE place=?", [{payload!r}])')
+        self.assertEqual(data["result"]["items"], [])
+        self.assertNotIn(payload, json.dumps(data))
+        before = self.source.read_bytes()
+        for stmt in (
+            "DELETE FROM walk",
+            "WITH x AS (SELECT id FROM walk) DELETE FROM walk",
+            "SELECT id FROM walk; DELETE FROM walk",
+            "ATTACH DATABASE ':memory:' AS other",
+            "PRAGMA table_list",
+            "SELECT * FROM pragma_table_list, walk",
+            "SELECT * FROM sqlite_schema, walk",
+            "SELECT load_extension('bad') FROM walk",
+            "SELECT zeroblob(900000) FROM walk",
+            "SELECT a.id,b.id FROM walk a JOIN walk b USING(id)",
+            "WITH RECURSIVE x(n) AS (SELECT birds FROM walk UNION ALL SELECT n+1 FROM x) SELECT * FROM x",
+        ):
+            with self.subTest(sql=stmt), self.assertRaises(ValueError):
+                self.client.execute(f"sql({stmt!r})")
+        self.assertEqual(self.source.read_bytes(), before)
+
     def test_schema_no_implicit_access(self):
-        self.assertNotIn("select", CodeMode(self.root).discover()["functions"])
+        self.assertNotIn("sql", CodeMode(self.root).discover()["functions"])
+        self.assertNotIn("select", self.client.discover()["functions"])
+        self.assertEqual(self.client.discover("sources")["sources"]["walk"]["via"], "sql")
         tables = self.client.discover("tables")["tables"]
         self.assertEqual(tables["walk"]["fields"], {"id": "TEXT", "place": "TEXT", "birds": "INTEGER"})
         self.assertNotIn("fieldnotes", json.dumps(tables))
         self.assertNotIn("secret", json.dumps(tables))
+        for stmt in (
+            "SELECT secret FROM walk",
+            'SELECT "secret" FROM walk',
+            "SELECT rowid FROM walk",
+            "SELECT id FROM walk WHERE secret IS NOT NULL",
+            "SELECT id FROM walk ORDER BY secret",
+            "SELECT id FROM walk WHERE EXISTS (SELECT 1 FROM visits)",
+            "SELECT id FROM walk UNION SELECT secret FROM db0.visits",
+            "SELECT * FROM unknown",
+            "SELECT * FROM main.walk",
+        ):
+            with self.subTest(sql=stmt), self.assertRaises(ValueError):
+                self.client.execute(f"sql({stmt!r})")
         for code in [
-            'select("walk",["secret"])',
-            'select("walk",["id"],where=[["secret","=","private"]])',
-            'select("walk",["id"],order_by=["secret"])',
-            'select("walk",["*"])',
-            'select("walk",["id"],where=[["id","exists","a"]])',
-            'select("walk",["id"],limit=201)',
-            'select("unknown",["id"])',
+            'select("walk",["id"])',
+            'sql("SELECT id FROM walk",limit=201)',
+            'sql("SELECT id FROM walk",compact=1)',
+            'sql("SELECT id FROM walk WHERE id=?",[[1]])',
+            'sql("SELECT id FROM walk WHERE id=?")',
             'register("x")',
             'save("x")',
-            'select("walk",["id"],sql="1")',
         ]:
             with self.subTest(code=code), self.assertRaises(ValueError):
                 self.client.execute(code)
         with self.assertRaises(ValueError):
             self.registry.register("more", "../foo.sqlite", "visits", ["id"], "bad")
+
+    def test_sql_names_are_case_insensitive(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.registry.register("Walk", "fieldnotes.sqlite", "visits", ["id"], "Case collision")
+        with self.assertRaises(ValueError):
+            self.registry.register("sqlite_bad", "fieldnotes.sqlite", "visits", ["id"], "Reserved")
+        data = self.client.execute('sql("SELECT COUNT(*) AS n FROM WALK")')
+        self.assertEqual(data["result"]["items"], [{"n": 3}])
 
     def test_api_persistence_and_isolation(self):
         self.registry.save("walks", self.body, {"place": "trial-placeholder"}, "Look up a place")
@@ -153,7 +201,9 @@ assert set(db.discover("sources")["sources"]) == {"walk"}
         with closing(sqlite3.connect(self.source)) as db, db:
             db.execute("ALTER TABLE visits RENAME COLUMN id TO new_id")
         with self.assertRaises(ValueError):
-            self.client.execute('select("walk",["id"])')
+            self.client.execute('sql("SELECT id FROM walk")')
 
     def test_adhoc_and_registered_agree(self):
-        self.assertEqual(run()["senders"], 7)
+        result = run()
+        self.assertEqual(result["senders"], 7)
+        self.assertEqual(result["rows_read"], 7)

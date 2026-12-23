@@ -44,10 +44,14 @@ def int_arg(args: dict, key: str, default: int, minimum: int, maximum: int) -> i
     return value
 
 
-def connect_read_only(path: Path) -> sqlite3.Connection:
+def read_only_uri(path: Path) -> str:
     if not path.is_file() or path.is_symlink():
         raise ValueError("The canonical index is not available yet; check status().")
-    connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+    return path.resolve().as_uri() + "?mode=ro"
+
+
+def connect_read_only(path: Path) -> sqlite3.Connection:
+    connection = sqlite3.connect(read_only_uri(path), uri=True, timeout=5)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA query_only = ON")
     connection.execute("PRAGMA trusted_schema = OFF")

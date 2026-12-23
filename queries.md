@@ -16,18 +16,17 @@ python -m lifedb --data "$DB" --registry "$DB/catalog.sqlite" register-source ta
 python -m lifedb --data "$DB" --registry "$DB/catalog.sqlite" discover tables
 ```
 
-`discover(query="tables")` 返回允许查询的表名、列名、类型和说明。`discover(query="select")` 给出筛选和分页参数。下面是可以交给 `execute` 的脚本。
+`discover(query="tables")` 返回登记表名、列名、类型和说明。用 `discover(query="sql")` 看参数。下面这段脚本可以直接交给 `execute`。
 
 ```python
-p = select("talk", fields=["sender_id", "id"],
-           where=[["sender_text", "contains", "看鸟"]],
-           order_by=["-sent_at", "-id"], limit=50)
-p
+sql("SELECT sender_id, id FROM talk WHERE instr(sender_text, ?) ORDER BY sent_at DESC, id DESC", ["看鸟"])
 ```
 
-SQLite 负责过滤、排序、选列和限制行数。程序拿到 `p["items"]` 和 `p["page"]`。如果只想读结果，`compact=True` 返回列名和按列排列的行。要继续翻页，使用相同的筛选条件、包含唯一键的稳定排序和 `offset=p["page"]["next_offset"]`。翻页期间数据更新可能改变位置。大表尽量先用有索引的字段缩小范围，`contains` 可能扫描整表。
+每次 `sql` 执行一条只读 SQLite 查询。用 `?` 配合列表，或 `:word` 配合字典绑定值。同一节点上的登记表可以直接 `JOIN`，即使它们在不同文件里。跨节点时分别查询，再用脚本合并。涉及远端表时，整条 SQL 和传入的参数都会发到该节点，只传这次需要的值。
 
-跨表时先取少量 ID，再用 `where=[["id","in",ids]]` 批量读取另一张登记表，在脚本里合并。字段必须在该表的授权范围内，包括用来筛选、排序但不返回的列。时间值按表中存储的格式和精度比较。跨平台查询要把平台也纳入身份键。
+`sql` 默认返回 50 行，`limit` 最多 200。结果在 `items` 中，`compact=True` 则返回 `columns` 和 `rows`。`page.has_more` 表示这条 SQL 的结果还有下一页。SQL 里的 `LIMIT` 会先截断结果。需要翻页时用包含唯一键的稳定排序，在语句末尾加 `LIMIT -1 OFFSET ?`，下一页的偏移量加上本次返回的行数。翻页过程中数据更新可能改变位置。
+
+筛选、排序和关联也只能使用已登记的列。列名重复时用 `AS` 区分。查询可用常见的聚合、字符串、时间和窗口函数，函数清单见 [registry.py](lifedb/registry.py)。大表尽量先用有索引的字段缩小范围，`instr` 可能扫描整表。时间按表中存储的格式和精度比较。跨平台查询要把平台也纳入身份键。
 
 ## 存成函数
 
@@ -42,7 +41,7 @@ python -m lifedb --data "$DB" --registry "$DB/catalog.sqlite" execute \
   'api_who(word="望远镜", since="2026-04-08T00:00:00+08:00")'
 ```
 
-登记库保存字段清单、脚本文本、参数名、类型和说明。例参用于试跑和推断类型，不写入库。例参也可能进入终端历史，使用虚构值。脚本里的常量会保存。重名更新须明确加 `--replace`。脚本可用 `select`、`around`、`today`、`yesterday` 和 Monty 支持的 Python 子集。每个 API 调用计一次读取，内部查询继续扣同一份 16 次的额度。脚本没有注册、修改或递归调用其他 API 的权限。
+登记库保存字段清单、脚本文本、参数名、类型和说明。例参用于试跑和推断类型，不写入库。例参也可能进入终端历史，使用虚构值。脚本里的常量会保存。重名更新须明确加 `--replace`。脚本可用 `sql`、`around`、`today`、`yesterday` 和 Monty 支持的 Python 子集。每个 API 调用计一次读取，内部查询继续扣同一份 16 次的额度。脚本没有注册、修改或递归调用其他 API 的权限。
 
 ## 聊天在这台机器，相册在另一台
 
@@ -53,12 +52,12 @@ hits = messages(keyword="看鸟", part="sender_text", fields=["id", "sent_at"], 
 out = []
 for hit in hits:
     day = hit["sent_at"][:10]
-    p = select("photos", fields=[], where=[["day", "=", day]], count=True)
+    p = sql("SELECT count(*) AS count FROM photos WHERE day = ?", [day])
     out.append([hit["id"], day, p["items"][0]["count"]])
 out
 ```
 
-`photos` 在哪里都用这段查询。日期作为筛选值发给相册所在的机器，那边的 SQLite 数完再回传数量和分页信息。想按天计数就用 `select("photos", fields=["day"], count=True, order_by=["day"])`。跨多天最好一次传一批日期，用 `in` 筛选，避免循环里反复建立连接。分组结果里没有匹配的日期不会出现。
+`photos` 搬到另一台机器后，脚本照用。照片所在的机器只回传计数和分页信息。想一次统计多天，可以写 `sql("SELECT day, count(*) AS n FROM photos GROUP BY day ORDER BY day")`。没有照片的日期不会出现。
 
 ## 节点自己报到
 
@@ -107,13 +106,15 @@ python -m lifedb --data "$DB" --registry "$DB/catalog.sqlite" --hub "$HUB" --rea
 
 `discover("tables")` 每台机器检查一次。离线时仍显示上次登记的字段和时间，标明 `available=false`。查询失败不能当作零条。看 `reads` 里的表名和 `node` 追溯来源。不同库没有共同的事务快照。
 
-登记表的筛选、选列、排序、分页和计数在各自的 SQLite 执行，跨表关联由脚本完成。内置函数如 `messages(fields=["id"])` 从读取器返回的行中选字段，保留页的时间范围等信息。`compact=True` 可以让所有行共用一份列名。
+内置函数如 `messages(fields=["id"])` 从读取器返回的行中选字段，保留页的时间范围等信息。`compact=True` 可以让所有行共用一份列名。
 
 ## 谁能做什么
 
 - 宿主决定启动参数、数据目录、登记库和连接方式。只读 MCP 客户端只看到 `discover` 和 `execute`，登记的函数在下次查询可见。
-- 不指定登记库或中枢时，沿用内置读取器。指定任意一个后默认只读登记表和保存的函数。用 `--readers messages,browsing` 显式开放这两个完整读取器，包括相应的时间线能力。列授权仅适用于 `select`。保存函数时只启用它需要的读取器，调用端也必须启用这些读取器。函数使用调用时的表名和字段权限。旧函数默认无此授权。
-- 通道配置可以启动程序，只使用自己审核过的配置。固定命令每次从标准输入读取一条 JSON 请求，收到 EOF 后返回一条 JSON 响应并退出。传输方式可换。`serve-table` 只接受目录状态检查和本机登记表的 `select`，不接收查询脚本、SQL 或转发请求。查询条件可能带有其他来源的信息，只连接获准接收这些数据的主机。
+- 不指定登记库或中枢时，沿用内置读取器。指定任意一个后默认只读登记表和保存的函数。用 `--readers messages,browsing` 显式开放这两个完整读取器，包括相应的时间线能力。列授权仅适用于 `sql`。保存函数时只启用它需要的读取器，调用端也必须启用这些读取器。函数使用调用时的表名和字段权限。旧函数默认无此授权。
+- 通道配置可以启动程序，只使用自己审核过的配置。固定命令每次从标准输入读取一条 JSON 请求，收到 EOF 后返回一条 JSON 响应并退出。传输方式可换。`serve-table` 只接受目录状态检查和本机登记表的只读 SQL，不接收 Python 脚本或转发请求。SQL 和参数可能带有其他来源的信息，只连接获准接收这些数据的主机。
 - 想把整次查询交给另一台机器执行时，可以用 SSH 启动那里的 `serve`，或把 `Route(send)` 交给 `lifedb.stdio.serve(client, route=...)`。宿主的 `send` 负责鉴权、连接、超时和响应校验。默认断线报错。只有本地副本也已获授权时才考虑 `allow_local_fallback=True`，此时检查 `served_by`。这个选项只作用于整次查询的路由。
+
+从旧接口迁移时，中枢和 `serve-table` 节点要一起更新。原有表登记可以继续使用。调用过 `select()` 的保存脚本需要改用 `sql()`，再用 `save-query --replace` 试跑并覆盖。
 
 用 `python -m experiments.registered` 比较一次性脚本和保存后的函数。跨进程联查的完整例子在 [test_composition.py](tests/test_composition.py)。
