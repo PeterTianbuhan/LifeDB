@@ -143,6 +143,8 @@ class LocalTest(unittest.TestCase):
         path.write_text(json.dumps(event) + "\n", encoding="utf-8")
         for _ in range(2):
             dialogs.collect(self.root, "codex", [path])
+        (tagged,) = dialogs.parse_file(path, "codex", {}, device="desk")
+        self.assertEqual(tagged[1], "desk")
         hits = self.ask("agents(date='2026-04-08',role='user')")["items"]
         self.assertEqual([m["text"] for m in hits], [event["payload"]["content"]])
 

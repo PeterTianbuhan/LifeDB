@@ -17,7 +17,6 @@ except ImportError:
     except ImportError:
         zstd = None
 
-DEVICE = "local"
 TZ = dt.timezone(dt.timedelta(hours=8))
 
 
@@ -92,7 +91,21 @@ def clean_text(c, role):
     return "\n".join(out)
 
 
-def entry(src, sid, mid, tm, role, body, model="", kind="dialog", parent="", native="", project=""):
+def entry(
+    src,
+    sid,
+    mid,
+    tm,
+    role,
+    body,
+    model="",
+    kind="dialog",
+    parent="",
+    native="",
+    project="",
+    *,
+    device="local",
+):
     if not body.strip() or role not in ("user", "assistant") or not tm or not sid:
         return
     text, n = SECRET.subn("[REDACTED]", body)
@@ -100,7 +113,7 @@ def entry(src, sid, mid, tm, role, body, model="", kind="dialog", parent="", nat
     key = digest(js([src, sid, mid, role, t, text]))
     return [
         key,
-        DEVICE,
+        device,
         src,
         sid,
         t,
@@ -115,7 +128,7 @@ def entry(src, sid, mid, tm, role, body, model="", kind="dialog", parent="", nat
     ]
 
 
-def parse_file(f, source, links):
+def parse_file(f, source, links, *, device="local"):
     if f.suffix == ".zst" and zstd is None:
         raise ValueError("Install zstandard for .zst inputs")
     opener = zstd.open if f.suffix == ".zst" else open
@@ -207,6 +220,7 @@ def parse_file(f, source, links):
                 parent,
                 links.get(sid, ("", False))[0],
                 project,
+                device=device,
             )
             if row:
                 yield row

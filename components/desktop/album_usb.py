@@ -135,20 +135,24 @@ def listing(adb):
     return items
 
 
-def main():
+def main(*, expected_device=None):
     a = argparse.ArgumentParser()
     a.add_argument("--root", type=Path, required=True)
     a.add_argument("--adb", required=True)
     a.add_argument("--serial", required=True)
     args = a.parse_args()
     root = args.root.resolve(strict=True)
-    (root / "state").mkdir(exist_ok=True)
-    db = connect(root)
     adb = [args.adb, "-s", args.serial, "exec-out"]
     if not args.serial.strip():
         raise ValueError("Explicit ADB serial required")
+    if expected_device is not None:
+        actual = subprocess.check_output(adb + ["getprop ro.product.device"], timeout=15).strip()
+        if actual != expected_device:
+            raise ValueError("Unexpected Android device")
     if subprocess.check_output(adb + ["getprop ro.bootmode"], timeout=10).strip() == b"recovery":
         raise ValueError()
+    (root / "state").mkdir(exist_ok=True)
+    db = connect(root)
     journal = root / "state/album-import.json"
     stage = root / "state/album-USB.part"
     items = listing(adb)

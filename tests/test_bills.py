@@ -5,8 +5,15 @@ import unittest
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
-from components.desktop.wechat_bills import HEADERS, money, parse_rows, update_index
+from components.desktop.wechat_bills import (
+    HEADERS,
+    import_file,
+    money,
+    parse_rows,
+    update_index,
+)
 
 
 def rows():
@@ -62,6 +69,17 @@ def rows():
 
 
 class WechatBillTests(unittest.TestCase):
+    def test_evidence_and_index_can_have_separate_roots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sample = root / "input.xlsx"
+            sample.write_bytes(b"fixture")
+            with patch("components.desktop.wechat_bills.parse_xlsx", return_value=parse_rows(rows())):
+                receipt = import_file(sample, root, index_dir=root / "derived" / "indexes")
+            self.assertEqual((Path(receipt["archive"]) / "source.xlsx").read_bytes(), b"fixture")
+            self.assertTrue((root / "derived" / "indexes" / "finance.sqlite").is_file())
+            self.assertFalse((root / "finance.sqlite").exists())
+
     def test_exact_money_and_identifier_and_refund_preservation(self):
         bill = parse_rows(rows())
         self.assertEqual(bill["records"][0]["transaction_id"], "00012345678901234567890")

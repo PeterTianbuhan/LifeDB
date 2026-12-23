@@ -17,6 +17,17 @@ class DesktopTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_device_mismatch_does_not_initialize_or_read_the_album(self):
+        args = ["album", "--root", str(self.root), "--serial", "selected", "--adb", "adb"]
+        with (
+            patch("sys.argv", args),
+            patch.object(album_usb.subprocess, "check_output", return_value=b"other") as adb,
+        ):
+            with self.assertRaisesRegex(ValueError, "Unexpected Android device"):
+                album_usb.main(expected_device=b"expected")
+        self.assertEqual(adb.call_count, 1)
+        self.assertFalse((self.root / "state").exists())
+
     def test_metadata_without_image_copy(self):
         path = self.root / "album.sqlite"
         fields = (1, 2048, 111, 0, 0, demo.ms("07:00"), 222, 100, 200, 0, "NULL", 1, "image/jpeg", 5, 1)

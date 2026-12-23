@@ -230,7 +230,7 @@ def save_evidence(path, data):
             output.write(data)
 
 
-def import_file(path, root, account="self"):
+def import_file(path, root, account="self", *, index_dir=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", account):
         raise ValueError("Invalid account label")
     data = path.read_bytes()
@@ -246,7 +246,11 @@ def import_file(path, root, account="self"):
     metadata.update(source_sha256=digest, account=account)
     save_evidence(folder / "manifest.json", (dumps(metadata) + "\n").encode("utf-8"))
     result = update_index(
-        root / "finance.sqlite", bill, digest, str((folder / "source.xlsx").relative_to(root)), account
+        (index_dir or root) / "finance.sqlite",
+        bill,
+        digest,
+        str((folder / "source.xlsx").relative_to(root)),
+        account,
     )
     return {
         **result,
