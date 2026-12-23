@@ -34,6 +34,23 @@ class RegistryTest(unittest.TestCase):
             """sql("SELECT id FROM walk WHERE place=:place ORDER BY birds DESC, id", params)["items"]"""
         )
 
+    def test_host_metadata_is_read_only_and_needs_no_disk_file(self):
+        from lifedb.registry import Snapshot
+
+        class Metadata(Snapshot):
+            def projection(self, db, alias, name):
+                db.execute("CREATE TABLE main.sync(n INTEGER)")
+                db.execute("INSERT INTO main.sync VALUES (3)")
+                return "SELECT n FROM main.sync", {"sync": ["n"]}
+
+        snapshot = Metadata({"status": (None, "sync", {"n": "INTEGER"}, "")}, {}, [])
+        self.assertTrue(snapshot.describe()["status"]["available"])
+        query = {"params": [], "limit": 10, "compact": False}
+        page = snapshot.read_local(snapshot.schemas, dict(query, statement="SELECT n FROM status"))
+        self.assertEqual(page["items"], [{"n": 3}])
+        with self.assertRaises(ValueError):
+            snapshot.read_local(snapshot.schemas, dict(query, statement="DELETE FROM main.sync"))
+
     def test_host_projection_does_not_grant_its_inputs(self):
         from lifedb.registry import Snapshot
 

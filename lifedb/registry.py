@@ -310,7 +310,7 @@ class Snapshot:
             name: {
                 "fields": schema,
                 "description": description,
-                "available": path.is_file() and not path.is_symlink(),
+                "available": path is None or (path.is_file() and not path.is_symlink()),
             }
             for name, (path, _, schema, description) in self.tables.items()
         }
@@ -341,7 +341,8 @@ class Snapshot:
         try:
             with closing(sqlite3.connect(":memory:", uri=True, cached_statements=0)) as db:
                 db.execute("PRAGMA trusted_schema=OFF")
-                files, views = {}, {}
+                # A trusted host may supply an ephemeral relation in the empty main database.
+                files, views = {None: "main"}, {}
                 db.execute("BEGIN")
                 for name in tables:
                     path = self.tables[name][0]

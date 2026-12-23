@@ -15,6 +15,13 @@ from lifedb.sources import phone as liferecord_index
 
 
 class MobileToQueryTest(unittest.TestCase):
+    program = """
+day = timeline(date="2026-11-02", sources=["phone"])
+slot = day["items"][0]
+matches = phone(since=slot["since"], until=slot["until"], view="speech", keyword="组会")
+[slot, len(matches["items"])]
+"""
+
     def execute(self, folder, code):
         return CodeMode(folder).execute(code)["result"]
 
@@ -44,12 +51,7 @@ class MobileToQueryTest(unittest.TestCase):
         source = folder / "data"
         self.assertGreater(liferecord_index.collect(target, source)["hours_read"], 0)
         self.assertEqual(liferecord_index.collect(target, source)["hours_read"], 0)
-        result = self.execute(folder, """
-day = timeline(date="2026-11-02", sources=["phone"])
-slot = day["items"][0]
-matches = phone(since=slot["since"], until=slot["until"], view="speech", keyword="组会")
-[slot, len(matches["items"])]
-""")
+        result = self.execute(folder, self.program)
         slot, count = result
         self.assertEqual(slot["since"], hour["since"])
         for field in ("recorded_minutes", "speech_lines", "notice_count"):
