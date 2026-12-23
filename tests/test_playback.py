@@ -1,4 +1,4 @@
-"""Synthetic offline exports through the same registered SQL interface as any table."""
+"""Synthetic offline exports through the same read-only SQL interface as any table."""
 
 import json
 import sqlite3
@@ -11,7 +11,6 @@ from pathlib import Path
 
 from lifedb import CodeMode
 from lifedb.collectors import netease, playback, subtitles
-from lifedb.registry import Registry
 
 
 class PlaybackTest(unittest.TestCase):
@@ -62,27 +61,11 @@ class PlaybackTest(unittest.TestCase):
     def test_offline_progress_and_partial_subtitles_through_sql(self):
         for _ in range(2):
             self.assertEqual(self.collect(), dict(sessions=1, cues=2, unknown=1, partial=1, positions=1))
-        reg = Registry(self.root / "catalog.sqlite", self.output)
-        reg.register(
-            "watch",
-            "progress.sqlite",
-            "progress",
-            ["position_seconds", "updated_at", "excerpt"],
-            "Latest state",
-        )
-        reg.register(
-            "video",
-            "replay-transcripts.sqlite",
-            "sessions",
-            ["session_key", "coverage", "attribution"],
-            "Tracks",
-        )
-        reg.register("lines", "replay-transcripts.sqlite", "cues", ["session_key", "start", "text"], "Cues")
-        client = CodeMode(self.output, registry=reg)
-        row = client.execute('sql("SELECT * FROM watch")')["result"]["items"][0]
+        client = CodeMode(self.output)
+        row = client.execute('sql("SELECT * FROM progress")')["result"]["items"][0]
         self.assertEqual(row["updated_at"], "2026-04-17T09:00:00.000000+08:00")
         self.assertEqual(json.loads(row["excerpt"])["text"], "by the lake")
-        query = 'sql("SELECT text,coverage,attribution FROM video JOIN lines USING(session_key) WHERE instr(text,?)", ["lake"])'
+        query = 'sql("SELECT text,coverage,attribution FROM replays JOIN cues USING(session_key) WHERE instr(text,?)", ["lake"])'
         self.assertEqual(
             client.execute(query)["result"]["items"],
             [{"text": "by the lake", "coverage": "partial", "attribution": "unknown"}],
@@ -94,7 +77,7 @@ class PlaybackTest(unittest.TestCase):
             json.dumps(dict(self.track, cues=[dict(start=3, end=6, text="lake")]))
         )
         self.assertEqual(self.collect()["partial"], 0)
-        self.assertIsNone(client.execute('sql("SELECT excerpt FROM watch")')["result"]["items"][0]["excerpt"])
+        self.assertIsNone(client.execute('sql("SELECT excerpt FROM progress")')["result"]["items"][0]["excerpt"])
         self.assertEqual(client.execute(query)["result"]["items"][0]["text"], "lake")
 
     def test_invalid_snapshot_preserves_previous_cues(self):
@@ -126,7 +109,7 @@ class PlaybackTest(unittest.TestCase):
         self.assertEqual(netease.index(source, self.output), 0)
         self.assertEqual(before, source.read_bytes())
         self.assertNotIn(b"omit-this", (self.output / "music.sqlite").read_bytes())
-        items = CodeMode(self.output).execute("music()")["result"]["items"]
+        items = CodeMode(self.output).execute('sql("SELECT played_at,name AS song FROM music JOIN songs USING(song_id)")')["result"]["items"]
         self.assertEqual([row["song"] for row in items], ["Green"])
         self.assertEqual(items[0]["played_at"], "1970-01-01T08:00:01+08:00")
         with self.assertRaises(ValueError):

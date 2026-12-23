@@ -39,7 +39,9 @@ class DesktopTest(unittest.TestCase):
             self.assertTrue(all(c.args[0][-1].startswith("content query ") for c in call.call_args_list))
         with self.assertRaises(ValueError):
             album_metadata.save(path, [])
-        hits = CodeMode(self.root).execute(f"photos(date='{demo.DAY}',favorite=True)")["result"]["items"]
+        hits = CodeMode(self.root).execute('sql("SELECT size AS bytes FROM photos WHERE favorite=1")')[
+            "result"
+        ]["items"]
         self.assertEqual([m["bytes"] for m in hits], [2048])
         self.assertEqual(list(self.root.iterdir()), [path])
 
@@ -67,7 +69,9 @@ class DesktopTest(unittest.TestCase):
         for count in (1, 0):
             result = chrome.collect(self.root / "browsing.sqlite", directory.parent)
             self.assertEqual(result["profiles"]["Default"]["new_visits"], count)
-        hits = CodeMode(self.root).execute(f"browsing(date='{demo.DAY}')")["result"]["items"]
+        hits = CodeMode(self.root).execute(
+            'sql("SELECT title,url FROM browsing WHERE substr(visited_at,1,10)=?",["2026-04-08"])'
+        )["result"]["items"]
         self.assertEqual([h["title"] for h in hits], ["birds"])
         self.assertNotIn("sensitive", str(hits))
 
@@ -86,5 +90,8 @@ class DesktopTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "line 2"):
             messages.load(path, iter([dict(record, sender_text="new"), "broken"]))
         self.assertEqual(
-            CodeMode(self.root).execute("messages()['items'][0]['sender_text']")["result"], "original"
+            CodeMode(self.root).execute('sql("SELECT sender_text FROM messages")["items"][0]["sender_text"]')[
+                "result"
+            ],
+            "original",
         )

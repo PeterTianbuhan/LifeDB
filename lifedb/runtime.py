@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
-from .mcp_common import LOCAL_TZ, clip, int_arg, normalized_time
+from .mcp_common import LOCAL_TZ, clip
 
 MAX_CODE = 8000
 MAX_CALLS = 16
@@ -20,25 +20,6 @@ LIMITS = {
     "max_recursion_depth": 64,
     "max_total_sleep_secs": 0.0,
 }
-
-
-def day_range(value: str) -> tuple[datetime, datetime]:
-    try:
-        d = date.fromisoformat(value)
-        if d.isoformat() != value:
-            raise ValueError
-        start = datetime(d.year, d.month, d.day, tzinfo=LOCAL_TZ)
-        return start, start + timedelta(days=1)
-    except (ValueError, TypeError, OverflowError):
-        raise ValueError("date must be YYYY-MM-DD (Asia/Shanghai)") from None
-
-
-def around(at: str, minutes: int = 10) -> dict:
-    if not isinstance(at, str) or len(at) > 64:
-        raise ValueError("at must be an ISO timestamp")
-    center = datetime.fromisoformat(normalized_time(at))
-    offset = timedelta(minutes=int_arg({"minutes": minutes}, "minutes", 10, 1, 1440))
-    return {"since": (center - offset).isoformat(), "until": (center + offset).isoformat()}
 
 
 def bounded_json(value, maximum, label):
@@ -64,9 +45,7 @@ def bounded_json(value, maximum, label):
 class QueryRun:
     """A single execution with a fixed clock, independent read budget and no persistent guest state."""
 
-    def __init__(self, backend, catalog, *, access):
-        self.access = access
-        self.backend, self.catalog = backend, catalog
+    def __init__(self):
         self.now = datetime.now(LOCAL_TZ)
         self.deadline = time.monotonic() + 20
         self.reads = []
@@ -76,69 +55,6 @@ class QueryRun:
         if self.count >= MAX_CALLS or time.monotonic() >= self.deadline:
             raise ValueError("Read budget exhausted. Narrow the time window or split the query.")
         self.count += 1
-
-    def exports(self):
-        """Only these bindings are visible to the guest."""
-        return {"around": around}
-
-    def read_page(self, name, args):
-        """Return the next page as a plain dict. The host owns all I/O and authorization."""
-        raise NotImplementedError
-
-    def fetch(self, name, args, parameters, *, merge_page=None):
-        """Apply common arguments, account for every page and keep a single read trace."""
-        bounded_json(args, MAX_INPUT, "Arguments")
-        if "date" in args and "since" in parameters and "until" in parameters:
-            if "since" in args or "until" in args:
-                raise ValueError("Use date or since/until, not both.")
-            start, end = day_range(args.pop("date"))
-            args.update(since=start.isoformat(), until=end.isoformat())
-        pages = 1
-        if "cursor" in parameters:
-            pages = int_arg(args, "pages", 1, 1, 8)
-            args.pop("pages", None)
-        unknown = sorted(set(args) - set(parameters))
-        if unknown:
-            raise ValueError(f"Unknown argument {unknown[0]} for {name}. Use discover(query='{name}').")
-        combined = None
-        trace = {"function": name, "calls": 0}
-        self.reads.append(trace)
-        for _ in range(pages):
-            self.charge()
-            trace["calls"] += 1
-            try:
-                data = self.read_page(name, args)
-            except ValueError:
-                trace["error"] = True
-                raise
-            page = data.get("page", {})
-            if combined is None:
-                combined = data
-            else:
-                combined["items"].extend(data["items"])
-                combined["page"] = dict(page, returned=len(combined["items"]))
-                if merge_page is not None:
-                    merge_page(combined, data)
-            if not page.get("has_more") or page.get("next_cursor") is None:
-                break
-            args["cursor"] = page["next_cursor"]
-        if "items" in combined:
-            trace.update(rows=len(combined["items"]), has_more=bool(page.get("has_more")))
-        return combined
-
-    def binding(self, name):
-        def call(**kwargs):
-            return self.read(name, kwargs)
-
-        return call
-
-    def present(self, value):
-        """A host may format a direct page after the guest finishes computing."""
-        if isinstance(value, dict) and "coverage" in value:
-            for read in self.reads:
-                if read.get("coverage") == value["coverage"]:
-                    read.pop("coverage", None)
-        return {"result": value}
 
     def evaluate(self, code, exports, *, params=None):
         if not isinstance(code, str) or not code.strip() or len(code) > MAX_CODE:
@@ -177,8 +93,7 @@ class QueryRun:
             raise ValueError("No result. End with a JSON expression, e.g. rows[:5]. print() is discarded.")
         return value
 
-    def execute(self, code):
-        value = self.evaluate(code, self.access.bindings(self))
-        result = self.present(value)
-        bounded_json(result["result"] if result.keys() == {"result"} else result, MAX_RESULT, "Result")
-        return {**result, "reads": self.reads, "as_of": self.now.isoformat(timespec="seconds")}
+    def execute(self, code, exports):
+        value = self.evaluate(code, exports)
+        bounded_json(value, MAX_RESULT, "Result")
+        return {"result": value, "reads": self.reads, "as_of": self.now.isoformat(timespec="seconds")}

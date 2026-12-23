@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 from components.desktop import mac_power
 from lifedb import CodeMode
-from lifedb.registry import Registry
 
 LOG = """2025-01-02 23:00:00 -0800 Sleep   Entering Sleep state due to 'test'
 2025-01-02 23:00:01 -0800 Wake Requests    [some scheduled service]
@@ -17,7 +16,7 @@ LOG = """2025-01-02 23:00:00 -0800 Sleep   Entering Sleep state due to 'test'
 
 
 class PowerTest(unittest.TestCase):
-    def test_refresh_and_query_using_only_registered_columns(self):
+    def test_refresh_and_query_using_only_public_columns(self):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(mac_power.subprocess, "Popen") as start:
                 root = Path(tmp)
@@ -35,12 +34,8 @@ class PowerTest(unittest.TestCase):
                 process.stdout = ["no data"]
                 with self.assertRaises(ValueError):
                     mac_power.collect(root)
-            registry = Registry(root / "catalog.sqlite", root)
-            registry.register(
-                "mac_power", "power.sqlite", "power", ["seq", "at", "event"], "Device transitions"
-            )
-            data = CodeMode(root, registry=registry).execute(
-                'sql("SELECT at,event FROM mac_power ORDER BY seq", compact=True)'
-            )["result"]
+            data = CodeMode(root).execute('sql("SELECT at,event FROM power ORDER BY seq", compact=True)')[
+                "result"
+            ]
             self.assertEqual(data["rows"][0], ["2025-01-03T15:00:00.000000+08:00", "sleep"])
             self.assertEqual([r[1] for r in data["rows"]], ["sleep", "darkwake", "wake", "wake"])

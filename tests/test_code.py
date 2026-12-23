@@ -28,69 +28,69 @@ class LocalTest(unittest.TestCase):
         return self.db.execute(code)["result"]
 
     def test_missing_and_broken_indexes(self):
-        self.assertNotIn("contexts", self.db.discover()["functions"])
-        self.assertEqual(self.ask("timeline()")["items"], [])
+        self.assertEqual(set(self.db.discover()["functions"]), {"sql"})
         self.assertEqual(list(self.root.iterdir()), [])
         (self.root / "messages.sqlite").write_bytes(b"not a database")
         (self.root / "album.sqlite").symlink_to(self.root / "messages.sqlite")
-        status = self.ask("status()")["datasets"]
-        self.assertEqual(status["messages"]["status"], "unreadable")
-        self.assertEqual(status["photos"]["status"], "missing")
-        self.assertEqual(self.ask("timeline()")["coverage"]["messages"]["status"], "unreadable")
+        status = {row["source"]: row for row in self.ask('sql("SELECT * FROM status")')["items"]}
+        self.assertEqual(status["messages"]["state"], "unreadable")
+        self.assertEqual(status["photos"]["state"], "missing")
+        self.assertFalse(self.db.discover("photos")["tables"]["photos"]["available"])
+        with self.assertRaises(ValueError):
+            self.ask('sql("SELECT * FROM photos")')
         with self.assertRaises(ValueError):
             demo.create(self.root)
 
     def test_independent_sources(self):
         demo.create(self.root)
         old = {p: p.read_bytes() for p in self.root.iterdir()}
-        self.assertEqual(set(self.db.discover("sources")["sources"]), set(SOURCES))
-        for name, info in self.ask("status()")["datasets"].items():
-            with self.subTest(source=name):
-                self.assertEqual(info["status"], "ok")
-                self.assertGreater(info["rows"], 0)
-                self.assertTrue(self.ask(f"{name}(date='{demo.DAY}')")["items"])
-                help = self.db.discover(name)["details"][name]
-                self.ask(help["example"])
-        daily = self.ask(f"timeline(date='{demo.DAY}')")
-        self.assertEqual(set(daily["coverage"]), set(SOURCES))
-        self.assertEqual({x["status"] for x in daily["coverage"].values()}, {"ok"})
+        info = self.db.discover("tables")["tables"]
+        self.assertEqual(
+            set(self.db.discover("phone")["tables"]), {k for k in info if k.startswith("phone_")}
+        )
+        self.assertEqual(set(self.db.discover()["functions"]), {"sql"})
+        for name, item in info.items():
+            if item["available"]:
+                with self.subTest(table=name):
+                    self.ask(f'sql("SELECT * FROM {name} LIMIT 1")')
+        status = self.ask('sql("SELECT * FROM status")')["items"]
+        self.assertEqual({r["source"] for r in status}, set(SOURCES))
+        for row in status:
+            available = row["source"] not in {"replays", "progress", "power"}
+            self.assertEqual(row["state"], "ok" if available else "missing", row)
+            if available:
+                self.assertGreater(row["rows"], 0)
         self.assertEqual({p: p.read_bytes() for p in self.root.iterdir()}, old)
 
-    def test_phone_windows_merge_and_other_readers_ignore_similar_metadata(self):
+    def test_event_hours_and_time_units(self):
         demo.create(self.root)
-        page = self.ask(f"phone(date='{demo.DAY}', limit=4, pages=3)")
-        same = self.ask(f"phone(date='{demo.DAY}', limit=12)")
-        self.assertEqual(page, same)
-        self.assertEqual(page["items"][0]["speech_lines"], 1)
-        self.assertTrue(page["window"]["until"].startswith(demo.DAY + "T12:"))
-
-        # A different reader can use "window" without adopting the phone's place format.
-        run = self.db.new_run()
-        pages = iter(
-            [
-                {"window": "one", "items": [1], "page": {"has_more": True, "next_cursor": 1}},
-                {"window": "two", "items": [2], "page": {"has_more": False}},
-            ]
+        page = self.ask(
+            'sql("SELECT m.hour,count(s.t) AS speeches FROM phone_minutes m JOIN phone_speech s USING(hour) GROUP BY m.hour")'
         )
-        run.read_page = lambda name, args: next(pages)
-        result = run.fetch("example", {"pages": 2}, {"cursor": {}})
-        self.assertEqual(result["items"], [1, 2])
-        self.assertEqual(result["window"], "one")
-        self.assertNotIn("places", result)
+        self.assertEqual(page["items"], [{"hour": demo.DAY + " 08", "speeches": 1}])
+        self.assertEqual(
+            self.ask('sql("SELECT captured.taken_ms FROM photos AS captured")')["items"][0]["taken_ms"],
+            demo.ms("07:46"),
+        )
 
     def test_attribution_context_and_join(self):
         demo.create(self.root)
-        hits = self.ask("messages(keyword='看鸟')['items']")
+        hits = self.ask(
+            'sql("SELECT * FROM messages WHERE instr(coalesce(sender_text,?)||coalesce(quoted,?)||coalesce(forwarded,?),?) ORDER BY sent_at DESC",["","","","看鸟"])'
+        )["items"]
         self.assertEqual([m["id"] for m in hits], ["m4", "m2", "m1"])
-        self.assertIn("forwarded", hits[0])
-        self.assertIn("quoted", hits[1])
-        self.assertEqual(self.ask(demo.QUERY), [["阿禾", hits[-1]["sender_text"], ["白鹭和苍鹭怎么分"]]])
-        context = self.ask("contexts(['m2','m1','m2','missing'])")
-        self.assertEqual(context["windows"]["m2"], ["m1", "m2", "m3"])
-        self.assertEqual(len(context["items"]), 3)
-        self.assertEqual(context["missing"], ["missing"])
+        self.assertTrue(hits[0]["forwarded"])
+        self.assertTrue(hits[1]["quoted"])
+        self.assertEqual(
+            self.ask(demo.QUERY),
+            [{"sender_name": "阿禾", "sender_text": hits[-1]["sender_text"], "title": "白鹭和苍鹭怎么分"}],
+        )
+        context = self.ask(
+            'sql("SELECT m.id FROM messages m JOIN messages a USING(platform,conversation_id) WHERE a.id=? ORDER BY m.sent_at",["m2"])'
+        )
+        self.assertEqual([r["id"] for r in context["items"]], ["m1", "m2", "m3"])
 
-    def test_equal_timestamps_cursor_and_boundaries(self):
+    def test_equal_timestamps_paging_and_boundaries(self):
         record = dict(
             platform="test",
             sent_at="2026-04-08T00:01:00Z",
@@ -107,17 +107,20 @@ class LocalTest(unittest.TestCase):
         messages.load(path, map(line, "abc"))
         with self.assertRaises(sqlite3.IntegrityError):
             messages.load(path, map(line, "dd"))
-        hits = self.ask("messages(limit=1,pages=3,since='2026-04-08T08:01:00+08:00')")
-        self.assertEqual([m["id"] for m in hits["items"]], ["c", "b", "a"])
-        self.assertFalse(hits["page"]["has_more"])
-        self.assertEqual(self.ask("messages(until='2026-04-08T08:01:00+08:00')")["items"], [])
-        cursor = self.ask("messages(limit=1)['page']['next_cursor']")
-        with self.assertRaisesRegex(ValueError, "[Cc]ursor"):
-            self.ask(f"messages(keyword='rain',cursor={cursor!r})")
+        stmt = "SELECT id FROM messages WHERE sent_at >= ? ORDER BY sent_at DESC,id DESC LIMIT -1 OFFSET ?"
+        at = "2026-04-08T08:01:00.000000+08:00"
+        pages = [self.ask(f"sql({stmt!r},[{at!r},{i}],limit=1)") for i in range(3)]
+        self.assertEqual([p["items"][0]["id"] for p in pages], ["c", "b", "a"])
+        self.assertEqual([p["page"]["has_more"] for p in pages], [True, True, False])
+        self.assertEqual(self.ask(f'sql("SELECT id FROM messages WHERE sent_at < ?",[{at!r}])')["items"], [])
 
     def test_budget_and_isolation(self):
         for code in (
-            "[status() for i in range(17)]",
+            '[sql("SELECT source FROM status") for i in range(17)]',
+            "messages()",
+            "around(at=today)",
+            "status()",
+            "timeline()",
             "open('any_path')",
             "unknown_tool()",
             "'a'*25000",
@@ -152,7 +155,7 @@ class LocalTest(unittest.TestCase):
         git("-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "--allow-empty", "-m", "a change")
         for alias in ("one", "two", "two"):
             git_history.import_local(self.root, project, alias)
-        rows = self.ask("commits(mine=True)")["items"]
+        rows = self.ask('sql("SELECT repo FROM commits WHERE mine=1")')["items"]
         self.assertEqual(sorted(r["repo"] for r in rows), ["one", "two"])
 
     def test_dialogs(self):
@@ -167,7 +170,7 @@ class LocalTest(unittest.TestCase):
             dialogs.collect(self.root, "codex", [path])
         (tagged,) = dialogs.parse_file(path, "codex", {}, device="desk")
         self.assertEqual(tagged[1], "desk")
-        hits = self.ask("agents(date='2026-04-08',role='user')")["items"]
+        hits = self.ask('sql("SELECT body AS text FROM agents WHERE role=?",["user"])')["items"]
         self.assertEqual([m["text"] for m in hits], [event["payload"]["content"]])
 
     def test_chat_export(self):
@@ -184,8 +187,10 @@ class LocalTest(unittest.TestCase):
                 ),
             )
         messages.load(self.root / "messages.sqlite", chat_export.export(source))
-        self.assertFalse(self.ask("messages(keyword='go?',part='sender_text')")["items"])
-        item = self.ask("messages(keyword='go?',part='quoted')")["items"][0]
+        self.assertFalse(
+            self.ask('sql("SELECT id FROM messages WHERE instr(sender_text,?)",["go?"])')["items"]
+        )
+        item = self.ask('sql("SELECT * FROM messages WHERE instr(quoted,?)",["go?"])')["items"][0]
         self.assertEqual((item["sender_text"], item["quoted_sender"]), ("yes", "Y"))
 
     def test_query_strategies(self):

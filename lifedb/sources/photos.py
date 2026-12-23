@@ -7,9 +7,10 @@ from . import reader
 
 # Retain versions without MediaStore dates, but do not invent timestamps from
 # import time or file mtime. Invalid epochs must not disable the whole timeline.
-TABLE = """(SELECT version,kind,size,width,height,duration_ms,favorite,
- CASE WHEN typeof(taken_ms)='integer' AND taken_ms BETWEEN 1 AND 253402271999999
- THEN taken_ms END AS captured FROM photos LEFT JOIN media_metadata USING(version))"""
+TAKEN_MS = """CASE WHEN typeof(taken_ms)='integer' AND taken_ms BETWEEN 1 AND 253402271999999
+ THEN taken_ms END"""
+TABLE = f"""(SELECT version,kind,size,width,height,duration_ms,favorite,
+ {TAKEN_MS} AS captured FROM photos LEFT JOIN media_metadata USING(version))"""
 
 
 def definition(string, dates):

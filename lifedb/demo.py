@@ -6,16 +6,16 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 
 from .catalog import SOURCES
+from .collectors.wechat_bills import update_index
 from .sources import browsing, commits, messages, music, phone
 from .sources.storage import instant
 
 DAY = "2026-04-08"
-QUERY = """hits = messages(keyword="看鸟", part="sender_text")
-out = []
-for m in hits["items"]:
-    nearby = browsing(**around(m["sent_at"], minutes=5))
-    out.append([m["sender"], m["sender_text"], [p["title"] for p in nearby["items"]]])
-out"""
+QUERY = """sql(
+    "SELECT m.sender_name, m.sender_text, b.title FROM messages m JOIN browsing b "
+    "ON abs(unixepoch(b.visited_at) - unixepoch(m.sent_at)) <= 300 "
+    "WHERE instr(m.sender_text, ?) ORDER BY m.sent_at, m.id, b.visited_at", ["看鸟"]
+)["items"]"""
 
 
 def at(clock):
@@ -86,19 +86,28 @@ def create(root):
             "INSERT INTO dialogs VALUES('a1','laptop','codex','t1',?,'user','下雨天怎么保养望远镜？','dialog',NULL,NULL,NULL,NULL,0,NULL,0)",
             (at("08:16"),),
         )
-    with database("transactions") as db:
-        db.execute("CREATE TABLE imports(metadata_json TEXT)")
-        db.execute(
-            "CREATE TABLE transactions(transaction_id TEXT PRIMARY KEY,occurred_at TEXT,direction TEXT,amount_fen INTEGER,record_json TEXT)"
-        )
-        db.execute(
-            "INSERT INTO imports VALUES(?)",
-            (json.dumps(dict(period_start=DAY, period_end=DAY, exported_at=at("22:00"))),),
-        )
-        db.execute(
-            "INSERT INTO transactions VALUES('t1',?,'支出',1250,?)",
-            (at("08:05"), json.dumps(dict(product="早餐"))),
-        )
+    update_index(
+        root / "finance.sqlite",
+        dict(
+            period_start=DAY,
+            period_end=DAY,
+            exported_at=at("22:00"),
+            records=[
+                dict(
+                    transaction_id="t1",
+                    occurred_at=at("08:05"),
+                    direction="支出",
+                    amount_fen=1250,
+                    transaction_type="商户消费",
+                    product="早餐",
+                    status="支付成功",
+                )
+            ],
+        ),
+        "demo",
+        "statement.xlsx",
+        "demo",
+    )
     with database("photos") as db:
         db.execute("CREATE TABLE photos(version TEXT PRIMARY KEY,kind TEXT,size INTEGER)")
         db.execute(

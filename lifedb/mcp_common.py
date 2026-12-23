@@ -46,7 +46,7 @@ def int_arg(args: dict, key: str, default: int, minimum: int, maximum: int) -> i
 
 def read_only_uri(path: Path) -> str:
     if not path.is_file() or path.is_symlink():
-        raise ValueError("The canonical index is not available yet; check status().")
+        raise ValueError("Index not available. Check the status table.")
     return path.resolve().as_uri() + "?mode=ro"
 
 

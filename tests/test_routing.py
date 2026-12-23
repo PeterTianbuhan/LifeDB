@@ -27,18 +27,19 @@ class RouteTest(unittest.TestCase):
         demo.create(Path(remote.name))
         self.local, self.remote = CodeMode(local.name), CodeMode(remote.name)
         self.send = Mock(side_effect=lambda req: handle(self.remote, req))
-        self.route = Route(self.send)
+        self.local.route = Route(self.send)
 
-    def test_one_trip_including_pagination_and_join(self):
+    def test_one_trip_for_eight_sql_calls_including_join(self):
         req = request(
-            code="""p=messages(limit=1,pages=4)
-m=p["items"][-1]
-[m["sender"],browsing(**around(m["sent_at"]))["items"][0]["title"]]"""
+            code="""counts = [sql("SELECT count(*) AS n FROM messages WHERE id<>?",[str(i)])["items"][0]["n"] for i in range(7)]
+joined=sql("SELECT m.sender_name,b.title FROM messages m CROSS JOIN browsing b ORDER BY m.id,b.visited_at LIMIT 1",compact=True)
+[counts, joined["rows"][0]]"""
         )
         req["params"]["_meta"] = {"client": "not forwarded", "lifedb/reading": True}
-        data = payload(handle(self.local, req, route=self.route))
-        self.assertEqual(data["result"], ["阿禾", "白鹭和苍鹭怎么分"])
-        self.assertEqual([r["calls"] for r in data["reads"]], [4, 1])
+        data = payload(self.local.routed(req))
+        self.assertEqual(data["result"], [[4] * 7, ["阿禾", "白鹭和苍鹭怎么分"]])
+        self.assertEqual(len(data["reads"]), 8)
+        self.assertEqual(data["reads"][-1]["source"], "browsing, messages")
         self.send.assert_called_once()
         self.assertEqual(self.send.call_args.args[0]["params"]["_meta"], {"lifedb/reading": True})
 
@@ -49,19 +50,21 @@ m=p["items"][-1]
             request("discover", url="elsewhere"),
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         ):
-            self.assertEqual(handle(self.local, req, route=self.route), handle(self.local, req))
+            self.assertEqual(self.local.routed(req), handle(self.local, req))
         self.send.assert_not_called()
 
     def test_discovery_tracks_destination_and_fallback_is_explicit(self):
-        req = request("discover", query="sources")
-        data = payload(handle(self.local, req, route=self.route))
-        self.assertTrue(data["sources"]["messages"]["available"])
+        req = request("discover", query="tables")
+        data = payload(self.local.routed(req))
+        self.assertTrue(data["tables"]["messages"]["available"])
         missing = Mock(side_effect=TimeoutError())
-        fail = handle(self.local, req, route=Route(missing))
+        self.local.route = Route(missing)
+        fail = self.local.routed(req)
         self.assertTrue(fail["result"]["isError"])
-        reply = handle(self.local, req, route=Route(missing, allow_local_fallback=True))
+        self.local.route = Route(missing, allow_local_fallback=True)
+        reply = self.local.routed(req)
         self.assertEqual(payload(reply)["served_by"], "local-fallback")
-        self.assertFalse(payload(reply)["sources"]["messages"]["available"])
+        self.assertFalse(payload(reply)["tables"]["messages"]["available"])
         self.assertEqual(reply["result"]["_meta"]["lifedb/route"], "local-fallback")
 
     def test_errors_cannot_be_silently_replayed(self):

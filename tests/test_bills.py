@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from components.desktop.wechat_bills import (
+from lifedb.collectors.wechat_bills import (
     HEADERS,
     import_file,
     money,
@@ -74,7 +74,7 @@ class WechatBillTests(unittest.TestCase):
             root = Path(tmp)
             sample = root / "input.xlsx"
             sample.write_bytes(b"fixture")
-            with patch("components.desktop.wechat_bills.parse_xlsx", return_value=parse_rows(rows())):
+            with patch("lifedb.collectors.wechat_bills.parse_xlsx", return_value=parse_rows(rows())):
                 receipt = import_file(sample, root, index_dir=root / "derived" / "indexes")
             self.assertEqual((Path(receipt["archive"]) / "source.xlsx").read_bytes(), b"fixture")
             self.assertTrue((root / "derived" / "indexes" / "finance.sqlite").is_file())

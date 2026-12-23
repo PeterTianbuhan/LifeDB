@@ -33,14 +33,12 @@ def lines(n):
         )
 
 
-REDUCE = """
-if p['page']['has_more']:
-    raise ValueError("incomplete query")
-out={}
-for m in p["items"]:
-    if "看鸟" in m.get("sender_text",""):
-        out.setdefault(m['sender_id'],m['id'])
-out"""
+ALL = (
+    "SELECT sender_id,id,sender_text FROM messages "
+    "WHERE instr(coalesce(sender_text,'')||coalesce(quoted,'')||coalesce(forwarded,'')||"
+    "coalesce(unattributed,''),?) ORDER BY sent_at DESC,id DESC LIMIT -1 OFFSET ?"
+)
+OWN = "SELECT sender_id,id,sender_text FROM messages WHERE instr(sender_text,?) ORDER BY sent_at DESC,id DESC LIMIT -1 OFFSET ?"
 
 
 def trial(db, mode):
@@ -57,18 +55,28 @@ def trial(db, mode):
     started = perf_counter()
     if mode == "pages":
         result = {}
-        cursor = None
+        offset = 0
         while True:
-            page = ask(f"messages(keyword='看鸟',limit=50,cursor={cursor!r})")
+            page = ask(f"sql({ALL!r},['看鸟',{offset}])")
             for m in page["items"]:
-                if "看鸟" in m.get("sender_text", ""):
+                if "看鸟" in (m["sender_text"] or ""):
                     result.setdefault(m["sender_id"], m["id"])
             if not page["page"]["has_more"]:
                 break
-            cursor = page["page"]["next_cursor"]
+            offset += len(page["items"])
     else:
-        arg = ',part="sender_text"' if mode == "source" else ""
-        result = ask(f"""p=messages(keyword="看鸟",limit=50,pages=8{arg})""" + REDUCE)
+        statement = OWN if mode == "source" else ALL
+        result = ask(f"""out={{}}
+for offset in range(0,400,50):
+    p=sql({statement!r},["看鸟",offset])
+    for m in p["items"]:
+        if "看鸟" in (m["sender_text"] or ""):
+            out.setdefault(m["sender_id"],m["id"])
+    if not p["page"]["has_more"]:
+        break
+if p["page"]["has_more"]:
+    raise ValueError("incomplete query")
+out""")
     return result, (requests, reads, amount, (perf_counter() - started) * 1000)
 
 

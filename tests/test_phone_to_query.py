@@ -16,10 +16,12 @@ from lifedb.sources import phone as liferecord_index
 
 class MobileToQueryTest(unittest.TestCase):
     program = """
-day = timeline(date="2026-11-02", sources=["phone"])
-slot = day["items"][0]
-matches = phone(since=slot["since"], until=slot["until"], view="speech", keyword="组会")
-[slot, len(matches["items"])]
+slot=sql("SELECT hour, count(*) AS recorded_minutes FROM phone_minutes WHERE substr(hour,1,10)=? GROUP BY hour ORDER BY hour", ["2026-11-02"])["items"][0]
+t=slot["hour"]
+slot["speech_lines"]=sql("SELECT count(*) AS n FROM phone_speech WHERE hour=?", [t])["items"][0]["n"]
+slot["notice_count"]=sql("SELECT count(*) AS n FROM phone_notices WHERE hour=?", [t])["items"][0]["n"]
+matches=sql("SELECT t FROM phone_speech WHERE hour=? AND instr(text,?)",[t,"组会"])
+[slot,len(matches["items"])]
 """
 
     def execute(self, folder, code):
@@ -34,7 +36,9 @@ matches = phone(since=slot["since"], until=slot["until"], view="speech", keyword
         fx.processor.run_once()
         # A retry can confirm a lost commit response with the manifest alone.
         batch_id, folder = batch
-        status, body = fx.request("POST", f"/v1/batches/{batch_id}/commit", (folder / "manifest.json").read_bytes())
+        status, body = fx.request(
+            "POST", f"/v1/batches/{batch_id}/commit", (folder / "manifest.json").read_bytes()
+        )
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["already"], "committed")
         fx.processor.run_once()
@@ -53,8 +57,8 @@ matches = phone(since=slot["since"], until=slot["until"], view="speech", keyword
         self.assertEqual(liferecord_index.collect(target, source)["hours_read"], 0)
         result = self.execute(folder, self.program)
         slot, count = result
-        self.assertEqual(slot["since"], hour["since"])
+        self.assertEqual(slot["hour"], datetime.fromisoformat(hour["since"]).strftime("%Y-%m-%d %H"))
         for field in ("recorded_minutes", "speech_lines", "notice_count"):
-            self.assertEqual(slot["phone"][field], hour[field])
+            self.assertEqual(slot[field], hour[field])
         self.assertEqual(count, 1)
         self.assertNotIn("组会", json.dumps(slot, ensure_ascii=False))

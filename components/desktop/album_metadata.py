@@ -29,6 +29,18 @@ def records(adb):
                 yield (version(kind, mid, size, mtime), kind, size, *values)
 
 
+def schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS media_metadata (
+        version TEXT PRIMARY KEY, taken_ms INTEGER, added_s INTEGER, width INTEGER, height INTEGER,
+        orientation INTEGER,duration_ms INTEGER, favorite INTEGER,mime TEXT,bucket_id TEXT,generation INTEGER)""")
+
+
+def write_meta(db,key,info):
+    if len(info)!=10:
+        raise ValueError("Expected ten MediaStore fields")
+    db.execute("INSERT OR REPLACE INTO media_metadata VALUES (?,?,?,?,?,?,?,?,?,?,?)",(key,*info))
+
+
 def save(path, rows, *, archive=False):
     if path.is_symlink() or (archive and not path.is_file()):
         raise ValueError("Expected a local album index")
@@ -50,16 +62,14 @@ def save(path, rows, *, archive=False):
             )
             db.execute("CREATE VIEW IF NOT EXISTS photos AS SELECT * FROM media_snapshot")
             db.execute("DELETE FROM media_snapshot")
-        db.execute("""CREATE TABLE IF NOT EXISTS media_metadata (
-            version TEXT PRIMARY KEY, taken_ms INTEGER, added_s INTEGER, width INTEGER, height INTEGER,
-            orientation INTEGER,duration_ms INTEGER, favorite INTEGER,mime TEXT,bucket_id TEXT,generation INTEGER)""")
+        schema(db)
         if not archive:
             db.execute("DELETE FROM media_metadata")
         count = 0
         for key, kind, size, *info in rows:
             if not archive:
                 db.execute("INSERT INTO media_snapshot VALUES (?,?,?)", (key, kind, size))
-            db.execute("INSERT OR REPLACE INTO media_metadata VALUES (?,?,?,?,?,?,?,?,?,?,?)", (key, *info))
+            write_meta(db,key,info)
             count += 1
         if not count:
             raise ValueError("No visible media. Keeping the previous snapshot.")

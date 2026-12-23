@@ -2,19 +2,7 @@
 
 查询只读索引。可以只带走索引和查询代码，采集设备可以离线。下面的命令从仓库根目录运行，`$DB` 指向仓库外的私有索引目录，其他路径都由使用者指定。只对确认过的输入操作。
 
-| 入口 | 索引 | 从哪里来 |
-| --- | --- | --- |
-| messages | messages.sqlite | 规范化聊天导出或已有 LifeDB 消息库 |
-| commits | commits.sqlite | 可信的本地 Git 仓库 |
-| agents | agents.sqlite | 指定的 Codex 或 Claude Code 会话文件 |
-| browsing | browsing.sqlite | Chrome 用户目录或副本 |
-| transactions | finance.sqlite | 微信支付导出的 XLSX |
-| photos | album.sqlite | Android MediaStore 元数据或已有 USB 备份索引 |
-| phone | liferecord.sqlite | LifeRecord 接收端的 derived 目录 |
-| music | music.sqlite | 网易云音乐桌面播放记录副本，或已有播放、榜单索引 |
-| sql | power.sqlite | macOS 睡眠与唤醒 |
-| sql | replay-transcripts.sqlite、progress.sqlite | 已导出的字幕和视频播放进度 |
-| highlights | highlights.sqlite | 书摘接入示例，参考 `lifedb/demo.py` 的 highlights 表 |
+先看[采集器清单](README.md)。标准来源的索引文件见 [catalog.py](../lifedb/catalog.py)，公开列和时间含义见 [tables.py](../lifedb/tables.py)。建好后用 `discover(query="tables")` 看表，只有授权列进入 SQL。每个索引目录只放允许同一位使用者联查的数据。
 
 ## 有导出文件就能做
 
@@ -23,22 +11,14 @@
 - `python -m lifedb --data "$DB" index-git "$REPO" --alias "$NAME"` 读取当前 HEAD 的历史。重复运行按别名替换，其他仓库保留。只看提交，`mine` 是邮件地址匹配。
 - `python -m components.desktop.dialogs codex "$DB" "$FILE"`，可换成 `claude`，支持多个文件。按 ID 去重追加。读 .zst 在 Python 3.12 上另装 `zstandard`。自动遮盖可能漏掉敏感文字。
 - `python -m lifedb.collectors.chrome "$PROFILES" "$DB"` 增量读取根目录下 Default 和 Profile 开头的配置目录。包含页面标题、网址、搜索词和可能的同步设备名。只读指定副本就不需要正在运行的浏览器。
-- `python -m components.desktop.wechat_bills "$XLSX" --root "$DB"` 另装 `openpyxl`。会在 `$DB/evidence` 保存账单原件和导入记录。多账户用稳定的 `--account` 标识。支出方向合计未扣除退款。
+- `python -m lifedb.collectors.wechat_bills "$XLSX" --root "$DB"` 另装 `openpyxl`。会在 `$DB/evidence` 保存账单原件和导入记录。多账户用稳定的 `--account` 标识。支出方向合计未扣除退款。
 - `python -m lifedb --data "$DB" index-phone "$RECORD_DATA"` 读取 `$RECORD_DATA/derived/YYYY-MM-DD/HH/`。只需完整目录副本。增量更新时会移除副本里已消失的小时。
 - `python -m lifedb.collectors.netease "$COPY" "$DB"`。输入是桌面客户端 `webdb.dat` 的离线 SQLite 副本，须有 `playingCount`、`dbTrack`、`historyTracks` 三张表。只导入本地曲目和播放记录，按曲目 ID 和播放时间去重。时间统一为 UTC+8。无需登录，不获取云端记录。
 
-## 用 SQL 查新来源
+## 两个独立的小工具
 
-[Mac 电源记录](desktop/mac_power.py)只保留日志内的顺序、UTC+8 时间和事件类型。每次运行用当前日志重建快照。日志会轮换，序号仅在本次快照内有效。确认要读这台 Mac 的电源记录后执行。
-
-```sh
-python -m components.desktop.mac_power "$DB"
-python -m lifedb --data "$DB" --registry "$DB/catalog.sqlite" register-source mac_power \
-  --file power.sqlite --table power --fields seq,at,event \
-  --description 'Mac 设备状态，UTC+8。sleep 睡眠，darkwake 后台唤醒，wake 正常唤醒。'
-```
-
-在 `execute` 中可以写 `sql("SELECT event, count(*) AS n FROM mac_power GROUP BY event")`。预定的唤醒请求不计入结果。设备唤醒不能证明有人在使用电脑。
+- `python -m components.desktop.mac_power "$DB"` 从本机日志重建 `power.sqlite`，保留顺序、UTC+8 时间和事件类型。可以用 `sql("SELECT event,count(*) AS n FROM power GROUP BY event")` 看分布。日志会轮换，设备唤醒无法证明有人在用电脑。
+- `python -m components.desktop.health_sync --source "$EXPORT" --root "$ARCHIVE"`。输入是指定的挂载目录，下面有以 `Health Sync ` 开头的子目录。仅处理 CSV、TCX、GPX、FIT 和 KML。归档根目录应与导出分开，放在支持硬链接的同一卷内保存当前副本和旧版本。会占用磁盘空间，源文件删除后仍保留副本。归档目录和 `state` 都包含私人信息。
 
 ## 回放字幕和播放进度
 
@@ -46,21 +26,12 @@ python -m lifedb --data "$DB" --registry "$DB/catalog.sqlite" register-source ma
 
 - `$JSON` 形如 `{"records":[{"course_id":"c","episode_id":"v","position_seconds":15,"completed":false,"updated_at":"2026-04-01T12:00:00+08:00"}]}`。每段视频只保留一个进度，更新时间不能推算观看时长。
 - `$VIDEOS` 是单个账号的字幕目录。每段视频一个子目录，目录名是字符串 `course_id|episode_id` 的 UTF-8 字节的 SHA-256 小写十六进制值。`episode_id` 使用播放器保存进度时的视频 ID。目录内的 `subtitles.json` 形如 `{"version":1,"cues":[{"start":10,"end":17,"text":"湖边"}]}`，时间单位是秒。只有 `subtitles.partial.json` 时会标记为未完成。没有课程目录时，课次归属留作未知。
-- 同时传入两份导出时，进度表的 `excerpt` 可包含播放位置附近的字幕原文。需要时再授权这一列。字幕可能转写有误。
+- 同时传入两份导出时，进度表的 `excerpt` 可包含播放位置附近的字幕原文。共享整个索引目录前先确认可以读取这些文字。字幕可能转写有误。
 
-按[登记表说明](../queries.md)选择需要的列。下面这组授权可以搜索字幕并区分覆盖范围，查询进度时只返回视频标识、位置和更新时间。
-
-```sh
-python -m lifedb --data "$DB" --registry "$DB/catalog.sqlite" register-source tracks \
-  --file replay-transcripts.sqlite --table sessions --fields session_key,coverage --description '字幕完成度'
-python -m lifedb --data "$DB" --registry "$DB/catalog.sqlite" register-source cues \
-  --file replay-transcripts.sqlite --table cues --fields session_key,idx,start,end,text --description '字幕，起止时间为视频内秒数'
-python -m lifedb --data "$DB" --registry "$DB/catalog.sqlite" register-source progress \
-  --file progress.sqlite --table progress --fields course_id,episode_id,position_seconds,updated_at --description '每段视频最近保存的位置'
-```
+查询字幕时可同时查看该次回放的覆盖范围。
 
 ```python
-sql("SELECT session_key, start, text, coverage FROM cues JOIN tracks USING(session_key) WHERE instr(text, ?)", ["湖边"])
+sql("SELECT session_key, start, text, coverage FROM cues JOIN replays USING(session_key) WHERE instr(text, ?)", ["湖边"])
 ```
 
 ## 需要手机时

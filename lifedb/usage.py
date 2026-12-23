@@ -1,9 +1,9 @@
 """Optional, host-owned Code Mode measurements. Never expose the writer to a query."""
 
+import sqlite3
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
-import sqlite3
 from time import perf_counter
 
 from .mcp_common import LOCAL_TZ, json_text
@@ -44,12 +44,17 @@ def _stats(data):
 class Usage:
     """One row per outer call. Short, independent transactions also work with threaded hosts."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, require_marker=False):
+        self.require_marker = require_marker
         self.path = path.absolute()
         self.dropped = 0
 
     def measure(self, tool, invoke, *, mcp=False):
         if tool not in ("discover", "execute"):
+            return invoke()
+        if self.require_marker and (
+            self.path.parent.is_symlink() or not (self.path.parent / "enabled").is_file()
+        ):
             return invoke()
         hour = datetime.now(LOCAL_TZ).replace(minute=0, second=0, microsecond=0).isoformat()
         start = perf_counter()
@@ -76,3 +81,24 @@ class Usage:
             except (sqlite3.Error, OSError, AttributeError, KeyError, TypeError, ValueError, OverflowError):
                 # A failed measurement must never change the caller's result or exception.
                 self.dropped += 1
+
+
+def review(path, *, scripts=None):
+    """An isolated, unmetered reader. Ordinary indexes never include the call log."""
+    from .code import CodeMode
+    from .sql import Table
+
+    fields = {
+        "hour": "TEXT",
+        "tool": "TEXT",
+        "ok": "INTEGER",
+        "elapsed_ms": "REAL",
+        "readers": "TEXT",
+        "reads": "INTEGER",
+        "reported_rows": "INTEGER",
+        "has_more": "INTEGER",
+        "reply_bytes": "INTEGER",
+    }
+    return CodeMode(
+        tables={"usage": Table(path, "calls", fields, "One row per tool invocation, UTC+8.")}, scripts=scripts
+    )

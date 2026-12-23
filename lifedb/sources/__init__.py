@@ -1,1 +1,1 @@
-"""Explicitly registered read-only sources."""
+"""Readers for prepared LifeDB indexes."""

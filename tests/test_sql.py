@@ -8,13 +8,13 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from experiments.registered import run
+from experiments.saved import run
 from lifedb import CodeMode
-from lifedb.registry import Registry
+from lifedb.sql import Table
 from lifedb.stdio import handle
 
 
-class RegistryTest(unittest.TestCase):
+class SQLTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -25,53 +25,49 @@ class RegistryTest(unittest.TestCase):
               CREATE TABLE visits(id TEXT PRIMARY KEY, place TEXT, birds INTEGER, secret TEXT);
               INSERT INTO visits VALUES ('a','lake',4,'private'), ('b','forest',1,'private'),('c','lake',2,'private');
             """)
-        self.registry = Registry(self.root / "catalog.sqlite", self.root)
-        self.client = CodeMode(self.root, registry=self.registry)
-        self.registry.register(
-            "walk", "fieldnotes.sqlite", "visits", ["id", "place", "birds"], "Bird sightings"
-        )
+        self.tables = {
+            "walk": Table(
+                self.source, "visits", {"id": "TEXT", "place": "TEXT", "birds": "INTEGER"}, "Bird sightings"
+            )
+        }
+        self.client = CodeMode(tables=self.tables, scripts=self.root / "scripts.sqlite")
         self.body = (
             """sql("SELECT id FROM walk WHERE place=:place ORDER BY birds DESC, id", params)["items"]"""
         )
 
     def test_host_metadata_is_read_only_and_needs_no_disk_file(self):
-        from lifedb.registry import Snapshot
+        def metadata(db, alias, fields):
+            db.execute("CREATE TABLE main.sync(n INTEGER)")
+            db.execute("INSERT INTO main.sync VALUES (3)")
+            return "SELECT n FROM main.sync", {"sync": fields}
 
-        class Metadata(Snapshot):
-            def projection(self, db, alias, name):
-                db.execute("CREATE TABLE main.sync(n INTEGER)")
-                db.execute("INSERT INTO main.sync VALUES (3)")
-                return "SELECT n FROM main.sync", {"sync": ["n"]}
-
-        snapshot = Metadata({"status": (None, "sync", {"n": "INTEGER"}, "")}, {}, [])
-        self.assertTrue(snapshot.describe()["status"]["available"])
-        query = {"params": [], "limit": 10, "compact": False}
-        page = snapshot.read_local(snapshot.schemas, dict(query, statement="SELECT n FROM status"))
-        self.assertEqual(page["items"], [{"n": 3}])
+        client = CodeMode(tables={"status": Table(None, "sync", {"n": "INTEGER"}, project=metadata)})
+        self.assertTrue(client.discover("status")["tables"]["status"]["available"])
+        self.assertEqual(client.execute('sql("SELECT n FROM status")')["result"]["items"], [{"n": 3}])
         with self.assertRaises(ValueError):
-            snapshot.read_local(snapshot.schemas, dict(query, statement="DELETE FROM main.sync"))
+            client.execute('sql("DELETE FROM main.sync")')
 
     def test_host_projection_does_not_grant_its_inputs(self):
-        from lifedb.registry import Snapshot
+        def summary(db, alias, fields):
+            return f"SELECT length(secret) AS size FROM {alias}.visits", {"visits": ["secret"]}
 
-        class Summary(Snapshot):
-            def projection(self, db, alias, name):
-                return f"SELECT length(secret) AS size FROM {alias}.visits", {"visits": ["secret"]}
-
-        snapshot = Summary({"summary": (self.source, "visits", {"size": "INTEGER"}, "")}, {}, [])
-        query = {"params": [], "limit": 10, "compact": False}
-        page = snapshot.read_local(snapshot.schemas, dict(query, statement="SELECT size FROM summary"))
-        self.assertEqual(page["items"][0]["size"], 7)
-        for sql in ("SELECT secret FROM summary", "SELECT secret FROM db0.visits"):
+        client = CodeMode(
+            tables={"summary": Table(self.source, "visits", {"size": "INTEGER"}, project=summary)}
+        )
+        self.assertEqual(client.execute('sql("SELECT size FROM summary")')["result"]["items"][0]["size"], 7)
+        for sql in (
+            "SELECT secret FROM summary",
+            "SELECT secret FROM db1.visits",
+            "SELECT secret FROM visits",
+        ):
             with self.assertRaises(ValueError):
-                snapshot.read_local(snapshot.schemas, dict(query, statement=sql))
+                client.execute(f"sql({sql!r})")
 
-    def test_only_registered_tables_need_no_builtins(self):
-        # Copy only the query engine. The optional catalog, readers and collectors are absent.
+    def test_engine_has_no_collector_or_directory_dependency(self):
         package = self.root / "lifedb"
         package.mkdir()
         src = Path(__file__).resolve().parents[1] / "lifedb"
-        for name in ("__init__", "code", "access", "registry", "runtime", "mcp_common"):
+        for name in ("__init__", "code", "sql", "runtime", "mcp_common", "stdio"):
             shutil.copyfile(src / f"{name}.py", package / f"{name}.py")
         subprocess.run(
             [
@@ -81,16 +77,16 @@ class RegistryTest(unittest.TestCase):
                 """
 import sys
 from pathlib import Path
-root = Path.cwd()
-sys.path.insert(0, str(root))
+root=Path.cwd()
+sys.path.insert(0,str(root))
 from lifedb import CodeMode
-from lifedb.registry import Registry
-reg = Registry(root / "catalog.sqlite", root)
-db = CodeMode(root, registry=reg)
-assert set(db.discover()["functions"]) == {"around", "sql"}
-reg.save("birds", 'sql("SELECT birds FROM walk ORDER BY id")["items"]', {}, "Birds", run=db.new_run())
-assert db.execute("api_birds()")["result"] == [{"birds": 4}, {"birds": 1}, {"birds": 2}]
-assert set(db.discover("sources")["sources"]) == {"walk"}
+from lifedb.sql import Table
+db=CodeMode(tables={"walk":Table(root/"fieldnotes.sqlite","visits",{"birds":"INTEGER","id":"TEXT"})},
+            scripts=root/"scripts.sqlite")
+assert set(db.discover()["functions"])=={"sql"}
+db.save("birds",'sql("SELECT birds FROM walk ORDER BY id")["items"]',{}, "Birds")
+assert db.execute("api_birds()")["result"] == [{"birds":4},{"birds":1},{"birds":2}]
+assert set(db.discover("tables")["tables"])=={"walk"}
 """,
             ],
             cwd=self.root,
@@ -113,8 +109,13 @@ assert set(db.discover("sources")["sources"]) == {"walk"}
             db.executescript(
                 "CREATE TABLE trips(place TEXT, cost INTEGER); INSERT INTO trips VALUES('lake',9);"
             )
-        self.registry.register("trip", "trips.sqlite", "trips", ["place"], "Destinations")
-        self.registry.register("ids", "fieldnotes.sqlite", "visits", ["id"], "Only IDs")
+        self.client = CodeMode(
+            tables={
+                **self.tables,
+                "trip": Table(self.root / "trips.sqlite", "trips", {"place": "TEXT"}),
+                "ids": Table(self.source, "visits", {"id": "TEXT"}),
+            }
+        )
         stmt = """
             SELECT trip.place, sum(w.birds) AS total FROM walk AS w
             JOIN ids USING (id) JOIN trip ON w.place=trip.place
@@ -154,9 +155,8 @@ assert set(db.discover("sources")["sources"]) == {"walk"}
         self.assertEqual(self.source.read_bytes(), before)
 
     def test_schema_no_implicit_access(self):
-        self.assertNotIn("sql", CodeMode(self.root).discover()["functions"])
-        self.assertNotIn("select", self.client.discover()["functions"])
-        self.assertEqual(self.client.discover("sources")["sources"]["walk"]["via"], "sql")
+        self.assertNotIn("walk", CodeMode(self.root).discover("tables")["tables"])
+        self.assertEqual(set(self.client.discover()["functions"]), {"sql"})
         tables = self.client.discover("tables")["tables"]
         self.assertEqual(tables["walk"]["fields"], {"id": "TEXT", "place": "TEXT", "birds": "INTEGER"})
         self.assertNotIn("fieldnotes", json.dumps(tables))
@@ -185,21 +185,19 @@ assert set(db.discover("sources")["sources"]) == {"walk"}
         ]:
             with self.subTest(code=code), self.assertRaises(ValueError):
                 self.client.execute(code)
-        with self.assertRaises(ValueError):
-            self.registry.register("more", "../foo.sqlite", "visits", ["id"], "bad")
+        self.assertEqual(list(self.root.iterdir()), [self.source])
 
     def test_sql_names_are_case_insensitive(self):
-        with self.assertRaises(sqlite3.IntegrityError):
-            self.registry.register("Walk", "fieldnotes.sqlite", "visits", ["id"], "Case collision")
-        with self.assertRaises(ValueError):
-            self.registry.register("sqlite_bad", "fieldnotes.sqlite", "visits", ["id"], "Reserved")
+        for name in ("Walk", "sqlite_bad", "db1.walk"):
+            with self.assertRaises(ValueError):
+                CodeMode(tables={**self.tables, name: self.tables["walk"]})
         data = self.client.execute('sql("SELECT COUNT(*) AS n FROM WALK")')
         self.assertEqual(data["result"]["items"], [{"n": 3}])
 
     def test_api_persistence_and_isolation(self):
-        self.registry.save("walks", self.body, {"place": "trial-placeholder"}, "Look up a place")
-        self.assertNotIn(b"trial-placeholder", self.registry.path.read_bytes())
-        client = CodeMode(self.root, registry=Registry(self.registry.path, self.root))
+        self.client.save("walks", self.body, {"place": "trial-placeholder"}, "Look up a place")
+        self.assertNotIn(b"trial-placeholder", self.client.scripts.read_bytes())
+        client = CodeMode(tables=self.tables, scripts=self.client.scripts)
         self.assertEqual(
             client.discover("api_walks")["details"]["api_walks"]["parameters"], {"place": "string"}
         )
@@ -214,7 +212,7 @@ assert set(db.discover("sources")["sources"]) == {"walk"}
                 client.execute(program)
         for body in ('open("foo")', 'api_walks(place="lake")', "status()", '"x"*25000'):
             with self.subTest(body=body), self.assertRaises(ValueError):
-                self.registry.save("walks", body, {}, "bad", replace=True)
+                self.client.save("walks", body, {}, "bad", replace=True)
         self.assertEqual(client.execute('len(api_walks(place="lake"))')["result"], 2)
         req = {
             "id": 2,
@@ -226,8 +224,10 @@ assert set(db.discover("sources")["sources"]) == {"walk"}
         self.assertEqual(json.loads(response["content"][0]["text"])["result"], [{"id": "a"}, {"id": "c"}])
 
     def test_source_scope_can_shrink(self):
-        self.registry.save("walks", self.body, {"place": "lake"}, "Visits")
-        self.registry.register("walk", "fieldnotes.sqlite", "visits", ["id"], "IDs only", replace=True)
+        self.client.save("walks", self.body, {"place": "lake"}, "Visits")
+        self.client = CodeMode(
+            tables={"walk": Table(self.source, "visits", {"id": "TEXT"})}, scripts=self.client.scripts
+        )
         with self.assertRaises(ValueError):
             self.client.execute('api_walks(place="lake")')
         with closing(sqlite3.connect(self.source)) as db, db:
@@ -235,7 +235,7 @@ assert set(db.discover("sources")["sources"]) == {"walk"}
         with self.assertRaises(ValueError):
             self.client.execute('sql("SELECT id FROM walk")')
 
-    def test_adhoc_and_registered_agree(self):
+    def test_adhoc_and_saved_agree(self):
         result = run()
         self.assertEqual(result["senders"], 7)
         self.assertEqual(result["rows_read"], 7)
