@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import runtime
-from .catalog import SOURCES, functions
+from .catalog import HOURLY, SOURCES, functions
 from .mcp_common import LOCAL_TZ, connect_read_only
 from .sources import messages
 from .timeline import timeline
@@ -82,18 +82,30 @@ class QueryRun(runtime.QueryRun):
 
 
 class CodeMode:
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, *, registry=None, readers=None):
+        self.registry = registry
+        self.readers = runtime.reader_scope(registry, readers, SOURCES)
         root = Path(directory).expanduser().resolve(strict=True)
         if not root.is_dir():
             raise ValueError("Expected a directory of LifeDB indexes")
-        self.paths = {name: root / s.filename for name, s in SOURCES.items()}
+        self.paths = {
+            name: root / s.filename
+            for name, s in SOURCES.items()
+            if self.readers is None or name in self.readers
+        }
+
+    def access(self):
+        return runtime.Access(self.registry, self.readers, HOURLY)
+
+    def new_run(self):
+        return QueryRun(self, functions(self.available()), access=self.access())
 
     def available(self):
         return [n for n, p in self.paths.items() if p.is_file() and not p.is_symlink()]
 
     def discover(self, query=""):
         names = self.available()
-        return runtime.discover(
+        return self.access().discover(
             query,
             functions(names),
             sources={
@@ -105,4 +117,4 @@ class CodeMode:
         )
 
     def execute(self, code):
-        return QueryRun(self, functions(self.available())).execute(code)
+        return self.new_run().execute(code)

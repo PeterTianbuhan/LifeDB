@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from .code import CodeMode
+from .federation import load_mounts, serve_table
 from .mcp_common import json_text
 from .registry import Registry
 from .stdio import serve
@@ -24,8 +25,11 @@ def main():
     cli.add_argument(
         "--registry", type=Path, help="Opt into an explicit host-managed catalog outside the source tree"
     )
+    cli.add_argument("--readers", help="Comma-separated names of explicitly enabled built-in sources")
+    cli.add_argument("--mounts", type=Path, help="Trusted local JSON file with named table endpoints")
     modes = cli.add_subparsers(dest="command", required=True)
     modes.add_parser("demo", help="Generate fictional data and run one query")
+    modes.add_parser("serve-table", help="Answer one table request on stdio, then exit")
     modes.add_parser("serve", help="Read-only MCP stdio")
     modes.add_parser("discover").add_argument("query", nargs="?", default="")
     modes.add_parser("execute").add_argument("code", nargs="?")
@@ -64,10 +68,14 @@ def main():
         return
     if directory is None:
         cli.error("--data is required")
+    if args.command == "serve-table":
+        if args.registry is None or args.readers is not None or args.mounts is not None:
+            cli.error("serve-table requires only --data and --registry")
+        return serve_table(Registry(args.registry, directory), sys.stdin.buffer, sys.stdout.buffer)
     if args.command in ("register-source", "save-query"):
         if args.registry is None:
             cli.error("--registry is required for catalog changes")
-        registry = Registry(args.registry, directory)
+        registry = Registry(args.registry, directory, mounts=load_mounts(args.mounts))
         if args.command == "register-source":
             result = registry.register(
                 args.name,
@@ -78,11 +86,16 @@ def main():
                 replace=args.replace,
             )
         else:
+            # A first saved query may use only native or mounted tables.
+            catalog = (
+                registry if registry.path.exists() else Registry(None, directory, mounts=registry.mounts)
+            )
             result = registry.save(
                 args.name,
                 args.script.read_text(encoding="utf8"),
                 json.loads(args.example),
                 args.description,
+                run=CodeMode(directory, registry=catalog, readers=args.readers).new_run(),
                 replace=args.replace,
             )
     elif args.command.startswith("index-"):
@@ -111,7 +124,10 @@ def main():
 
             result = phone.collect(directory / "liferecord.sqlite", args.source)
     else:
-        client = Registry(args.registry, directory) if args.registry else CodeMode(directory)
+        registry = None
+        if args.registry or args.mounts:
+            registry = Registry(args.registry, directory, mounts=load_mounts(args.mounts))
+        client = CodeMode(directory, registry=registry, readers=args.readers)
         if args.command == "serve":
             return serve(client)
         result = (

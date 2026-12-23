@@ -1,6 +1,6 @@
 # 把一次查询留下来
 
-一个数据源可以只是本地 SQLite 的一张表。登记它允许查询的列以及这些列的含义，Agent 就能自己写查询。经常用的脚本可以存成 Code Mode 里带参数的函数。
+一个数据源可以只是某台机器上 SQLite 的一张表。登记它允许查询的列以及这些列的含义，Agent 就能自己写查询。经常用的脚本可以存成 Code Mode 里带参数的函数。
 
 ## 例子
 
@@ -44,10 +44,49 @@ python -m lifedb --data "$DB" --registry "$DB/catalog.sqlite" execute \
 
 登记库保存字段清单、脚本文本、参数名、类型和说明。例参用于试跑和推断类型，不写入库。例参也可能进入终端历史，使用虚构值。脚本里的常量会保存。重名更新须明确加 `--replace`。脚本可用 `select`、`around`、`today`、`yesterday` 和 Monty 支持的 Python 子集。每个 API 调用计一次读取，内部查询继续扣同一份 16 次的额度。脚本没有注册、修改或递归调用其他 API 的权限。
 
+## 聊天在这台机器，相册在另一台
+
+假设照片索引里有一列 `day`，记录拍摄当天的日期，跟聊天用同一时区。我想知道，朋友自己提起看鸟的那天，我拍了多少张照片。
+
+```python
+hits = messages(keyword="看鸟", part="sender_text", fields=["id", "sent_at"], limit=1)["items"]
+out = []
+for hit in hits:
+    day = hit["sent_at"][:10]
+    p = select("photos", fields=[], where=[["day", "=", day]], count=True)
+    out.append([hit["id"], day, p["items"][0]["count"]])
+out
+```
+
+`photos` 在哪里都用这段查询。日期作为筛选值发给相册所在的机器，那边的 SQLite 数完再回传数量和分页信息。想按天计数就用 `select("photos", fields=["day"], count=True, order_by=["day"])`。跨多天最好一次传一批日期，用 `in` 筛选，避免循环里反复建立连接。分组结果里没有匹配的日期不会出现。
+
+在相册机上用前面的 `register-source` 登记 `shots`，只开放 `day` 列。用一个专门的登记库，里面的表都能被该连接查询。查询机在仓库外保存一份可信配置。下面的例子用已配好身份和主机校验的 SSH，路径、命令和主机别名按自己的机器改。
+
+```json
+{
+  "photos": {
+    "table": "shots",
+    "command": ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "album-host",
+                "cd LifeDB && exec .venv/bin/python -B -m lifedb --data ../indexes --registry ../shared.sqlite serve-table"]
+  }
+}
+```
+
+在查询机上把 `MOUNTS` 指向这份配置。只有远端表时可以省略 `--registry`，只查登记表时省略 `--readers`。
+
+```sh
+python -m lifedb --data "$DB" --registry "$DB/catalog.sqlite" --mounts "$MOUNTS" --readers messages discover sources
+```
+
+把末尾的 `discover sources` 换成 `execute` 即可从标准输入读取上面的脚本，也可以换成 `serve` 或 `save-query`。本地表和挂载表不能同名。表移到本机后，只要撤下挂载，在本机按相同的名字、字段和时间约定登记，脚本可以接着用。
+
+`discover("tables")` 向各端询问字段和可用性。读取时看 `reads` 里的表名和 `mounted`。离线会报错，不能当作零条记录。每次读取独立，跨库没有共同的事务快照。筛选、选列、排序、分页和计数在各自的 SQLite 执行，跨表的关联由脚本完成。内置函数如 `messages(fields=["id"])` 则从已有读取器返回的行中选字段，页的时间范围等信息会保留。`compact=True` 可把行转成共用一份列名的数组。
+
 ## 谁能做什么
 
-能操作本地命令行的 Agent 可以按授权运行登记和保存命令。给只读客户端提供 `python -m lifedb --data "$DB" --registry "$DB/catalog.sqlite" serve`。MCP 仍然只有 `discover` 和 `execute`，新的函数在下一次查询即可见。登记模式只提供登记的字段，未指定登记库时使用原来的内置读取器。两者是分开的入口。不要让只读客户端决定启动参数、数据目录或登记库。
+- 宿主决定启动参数、数据目录、登记库和连接方式。只读 MCP 客户端只看到 `discover` 和 `execute`，登记的函数在下次查询可见。
+- 不指定登记库或挂载时，沿用内置读取器。指定任意一个后默认只读登记表和保存的函数。用 `--readers messages,browsing` 显式开放这两个完整读取器，包括相应的时间线能力。列授权仅适用于 `select`。保存函数时只启用它需要的读取器，调用端也必须启用这些读取器。函数使用调用时的表名和字段权限。旧函数默认无此授权。
+- 挂载文件可以启动程序，只使用自己审核过的配置。固定命令每次从标准输入读取一条 JSON 请求，收到 EOF 后返回一条 JSON 响应并退出。传输方式可换。`serve-table` 只接受本机登记表的 `describe` 和 `select`，不接收查询脚本、SQL 或下一级挂载。查询条件可能带有其他来源的信息，只连接获准接收这些数据的主机。
+- 想把整次查询交给另一台机器执行时，可以用 SSH 启动那里的 `serve`，或把 `Route(send)` 交给 `lifedb.stdio.serve(client, route=...)`。宿主的 `send` 负责鉴权、连接、超时和响应校验。默认断线报错。只有本地副本也已获授权时才考虑 `allow_local_fallback=True`，此时检查 `served_by`。这个选项只作用于整次查询的路由。
 
-自行配置网络时，最简单的方式是让 MCP 客户端通过已经配置好身份和主机校验的 SSH 连接，在数据所在的机器运行上述 stdio 命令。不要把命令、令牌或目的地址放进查询脚本。需要自定义通道时，把 `Route(send)` 交给 `lifedb.stdio.serve(client, route=...)`。宿主的 `send` 负责鉴权、连接、超时和响应校验，每次只传完整的 discover 或 execute 请求。默认断线报错。只有本地副本也已获授权时才考虑 `allow_local_fallback=True`，此时检查 `served_by`。远端的查询错误直接返回。
-
-用 `python -m experiments.registered` 检查一次性脚本与保存后的函数是否得到同样的证据。
+用 `python -m experiments.registered` 比较一次性脚本和保存后的函数。跨进程联查的完整例子在 [test_composition.py](tests/test_composition.py)。

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -16,7 +18,8 @@ CREATE TABLE IF NOT EXISTS datasets(
   name TEXT PRIMARY KEY, filename TEXT NOT NULL, table_name TEXT NOT NULL,
   fields TEXT NOT NULL, description TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS queries(
-  name TEXT PRIMARY KEY, body TEXT NOT NULL, parameters TEXT NOT NULL, description TEXT NOT NULL);
+  name TEXT PRIMARY KEY, body TEXT NOT NULL, parameters TEXT NOT NULL, description TEXT NOT NULL,
+  readers TEXT NOT NULL DEFAULT '[]');
 """
 TYPES = {"string": str, "integer": int, "number": float, "boolean": bool}
 OPS = {"=", "!=", "<", ">", "<=", ">=", "contains", "in", "is"}
@@ -30,6 +33,7 @@ SELECT_HELP = {
         "limit": "1..200 default 50",
         "offset": "0..10000000",
         "compact": "bool",
+        "count": "true to count per group of fields. Use fields=[] for one total.",
     },
     "returns": "items and page (has_more, next_offset), or columns, rows and page",
     "example": "select('notes',fields=['id'],where=[['body','contains','birds']],order_by=['-id'])",
@@ -115,8 +119,12 @@ def inspect_table(db, table, fields):
     return {k: types[k] for k in fields}
 
 
-def select_page(db, table, allowed, fields, *, where=None, order_by=None, limit=50, offset=0, compact=False):
-    fields = field_list(fields)
+def select_page(
+    db, table, allowed, fields, *, where=None, order_by=None, limit=50, offset=0, compact=False, count=False
+):
+    if type(count) is not bool:
+        raise ValueError("count must be boolean")
+    fields = [] if count and fields == [] else field_list(fields)
     cols = ",".join("t." + column(k, allowed) for k in fields)
     limit = int_arg({"limit": limit}, "limit", 50, 1, 200)
     offset = int_arg({"offset": offset}, "offset", 0, 0, 10_000_000)
@@ -128,11 +136,19 @@ def select_page(db, table, allowed, fields, *, where=None, order_by=None, limit=
         raise ValueError("Expected a list of ordering fields")
     if offset and not order_by:
         raise ValueError("Supply a stable order_by for pagination")
+    group = ""
+    if count:
+        if any(k.lower() == "count" for k in fields):
+            raise ValueError("count is reserved for the aggregate")
+        group = f" GROUP BY {cols}" if cols else ""
+        cols = (cols + "," if cols else "") + 'COUNT(*) AS "count"'
+        fields = [*fields, "count"]
     order = [
-        column(k.removeprefix("-"), allowed) + (" DESC" if k.startswith("-") else " ASC") for k in order_by
+        column(k.removeprefix("-"), fields if count else allowed) + (" DESC" if k.startswith("-") else " ASC")
+        for k in order_by
     ]
     clause, args = predicates([] if where is None else where, allowed)
-    sql = f'SELECT {cols} FROM main."{ident(table)}" AS t WHERE {clause}'
+    sql = f'SELECT {cols} FROM main."{ident(table)}" AS t WHERE {clause}{group}'
     if order:
         sql += " ORDER BY " + ",".join(order)
     rows = db.execute(sql + " LIMIT ? OFFSET ?", [*args, limit + 1, offset]).fetchall()
@@ -146,40 +162,49 @@ def select_page(db, table, allowed, fields, *, where=None, order_by=None, limit=
 class Registry:
     """An explicit local file outside the repository. Never scan for tables or executable files."""
 
-    def __init__(self, path: Path, root: Path):
-        self.path = Path(path).expanduser().absolute()
+    def __init__(self, path: Path | None, root: Path, *, mounts=None):
+        self.path = Path(path).expanduser().absolute() if path is not None else None
+        self.mounts = {ident(k): v for k, v in (mounts or {}).items()}
+        for m in self.mounts.values():
+            ident(m.table)
         self.root = Path(root).expanduser().resolve(strict=True)
-        if self.path.is_symlink() or not self.root.is_dir():
+        if (self.path is not None and self.path.is_symlink()) or not self.root.is_dir():
             raise ValueError("Expected a local catalog and a directory of indexes")
 
     def discover(self, query=""):
-        snapshot = self.snapshot()
-        tables = snapshot.describe()
-        if isinstance(query, str) and query.strip().casefold() in {"tables", "表"}:
-            return {"tables": tables}
-        return runtime.discover(
+        return runtime.Access(self, frozenset()).discover(
             query,
-            snapshot.functions(),
-            sources=tables,
+            {},
+            sources={},
             unavailable=[],
-            usage="Check discover('tables') first. Use select and saved functions. today/yesterday are UTC+8. Check page.has_more.",
+            usage="Use select and saved functions. today/yesterday are UTC+8. Check page.has_more.",
         )
 
+    def new_run(self):
+        return runtime.QueryRun(None, {}, access=runtime.Access(self, frozenset()))
+
     def execute(self, code):
-        return RegisteredRun(self.snapshot(), {}).execute(code)
+        return self.new_run().execute(code)
 
     def _write(self, table, row, replace):
+        if self.path is None:
+            raise ValueError("Specify a local registry for writes")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db, db:
             tables = {t[0] for t in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
             if tables and tables != {"datasets", "queries"}:
                 raise ValueError("Use a dedicated registry file")
             db.executescript(SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
+            if "readers" not in {r[1] for r in db.execute("PRAGMA table_info(queries)")}:
+                db.execute("ALTER TABLE queries ADD COLUMN readers TEXT NOT NULL DEFAULT '[]'")
             command = "INSERT OR REPLACE" if replace else "INSERT"
             db.execute(f"{command} INTO {table} VALUES ({','.join('?' for _ in row)})", row)
         return row[0]
 
     def register(self, name, file, table, fields, description, *, replace=False):
+        if self.path is None or name in self.mounts:
+            raise ValueError("Expected a writable local registry and a distinct table alias")
         path = self.root / filename(file)
         if path.resolve() == self.path.resolve():
             raise ValueError("The catalog cannot be its own source")
@@ -189,6 +214,8 @@ class Registry:
 
     def snapshot(self):
         tables, queries = {}, {}
+        if self.path is None:
+            return Snapshot(tables, queries, self.mounts)
         with closing(connect_read_only(self.path)) as db:
             db.execute("BEGIN")
             for name, file, table, raw, description in db.execute("SELECT * FROM datasets ORDER BY name"):
@@ -198,11 +225,18 @@ class Registry:
                 if path.resolve() == self.path.resolve():
                     raise ValueError("Invalid index")
                 tables[ident(name)] = (path, ident(table), schema, description)
-            for name, body, parameters, description in db.execute("SELECT * FROM queries ORDER BY name"):
-                queries["api_" + ident(name)] = (body, json.loads(parameters), description)
-        return Snapshot(tables, queries)
+            for row in db.execute("SELECT * FROM queries ORDER BY name"):
+                raw_readers = row["readers"] if "readers" in row.keys() else "[]"
+                readers = frozenset(ident(k) for k in json.loads(raw_readers))
+                queries["api_" + ident(row["name"])] = (
+                    row["body"],
+                    json.loads(row["parameters"]),
+                    row["description"],
+                    readers,
+                )
+        return Snapshot(tables, queries, self.mounts)
 
-    def save(self, name, body, example, description, *, replace=False):
+    def save(self, name, body, example, description, *, replace=False, run=None):
         """Run the proposed API with real parameter types before saving. Do not store example values."""
         if not isinstance(example, dict) or len(example) > 32:
             raise ValueError("Use a JSON object with up to 32 scalar parameters")
@@ -213,75 +247,124 @@ class Registry:
                 raise ValueError("Use scalar API parameters")
             params[ident(k)] = kind
         name = ident(name)
-        snapshot = self.snapshot()
-        run = RegisteredRun(snapshot, {})
-        snapshot.invoke(run, (body, params, description), example)
-        return "api_" + self._write("queries", (name, body, json_text(params), description), replace)
+        run = run or self.new_run()
+        snapshot = run.access.snapshot
+        if snapshot is None or run.access.readers is None:
+            raise ValueError("Save a query with an explicitly scoped reader set")
+        readers = run.access.readers
+        snapshot.invoke(run, (body, params, description, readers), example)
+        return "api_" + self._write(
+            "queries", (name, body, json_text(params), description, json_text(sorted(readers))), replace
+        )
 
 
 class Snapshot:
-    def __init__(self, tables, queries):
-        self.tables, self.queries = tables, queries
+    def __init__(self, tables, queries, mounts):
+        if tables.keys() & mounts.keys():
+            raise ValueError("Duplicate local and mounted table name")
+        self.tables, self.queries, self.mounts = tables, queries, mounts
 
     def describe(self):
-        return {
+        info = {
             name: {
                 "fields": schema,
-                "description": desc,
+                "description": description,
                 "available": path.is_file() and not path.is_symlink(),
             }
-            for name, (path, _, schema, desc) in self.tables.items()
+            for name, (path, _, schema, description) in self.tables.items()
         }
+        if not self.mounts:
+            return info
+        # Leave healthy sources discoverable even when one of the other nodes is down.
+        deadline = time.monotonic() + 6
 
-    def functions(self):
-        return {
+        def describe_mount(mount):
+            try:
+                remote = mount.request("describe", timeout=deadline - time.monotonic())
+                if not isinstance(remote["fields"], dict) or not isinstance(remote["description"], str):
+                    raise ValueError("Invalid table description")
+                field_list(list(remote["fields"]))
+                return {
+                    "fields": remote["fields"],
+                    "description": remote["description"],
+                    "available": remote["available"] is True,
+                    "mounted": True,
+                }
+            except (ValueError, KeyError, TypeError):
+                return {"available": False, "mounted": True, "warning": "Table endpoint unavailable"}
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            info.update(zip(self.mounts, pool.map(describe_mount, self.mounts.values())))
+        return info
+
+    def functions(self, readers):
+        result = {
             "select": SELECT_HELP,
             "around": {
                 "description": "A UTC+8 interval around an instant",
                 "parameters": {"at": "ISO timestamp", "minutes": "1..1440"},
             },
-            **{
-                name: {"description": desc, "parameters": params, "required": list(params)}
-                for name, (_, params, desc) in self.queries.items()
-            },
         }
+        for name, (_, params, desc, required) in self.queries.items():
+            if required <= (readers or frozenset()):
+                result[name] = {"description": desc, "parameters": params, "required": list(params)}
+        return result
 
     def select(self, run, source, fields, **options):
         runtime.bounded_json([source, fields, options], runtime.MAX_INPUT, "Arguments")
-        if not isinstance(source, str) or source not in self.tables:
+        if not isinstance(source, str) or (source not in self.tables and source not in self.mounts):
             raise ValueError("Unknown registered source. Check discover(query='tables').")
-        if set(options) - {"where", "order_by", "limit", "offset", "compact"}:
+        if set(options) - {"where", "order_by", "limit", "offset", "compact", "count"}:
             raise ValueError("Check discover(query='select') for options")
         run.charge()
-        path, table, schema, _ = self.tables[source]
-        try:
-            with closing(connect_read_only(path)) as db:
-                db.execute("BEGIN")
-                if inspect_table(db, table, schema) != schema:
-                    raise ValueError("Registered column types changed. Review the source before using it.")
-                page = select_page(db, table, schema, fields, **options)
-        except (sqlite3.Error, OSError) as exc:
-            raise ValueError("Registered source unavailable. Check schema and filters.") from exc
+        trace = {"function": "select", "source": source, "error": True}
+        run.reads.append(trace)
+        if source in self.mounts:
+            trace["mounted"] = True
+            try:
+                page = self.mounts[source].request(
+                    "select", fields=fields, options=options, timeout=run.deadline - time.monotonic()
+                )
+                rows = page.get("rows" if options.get("compact") else "items")
+                if (
+                    not isinstance(page.get("page"), dict)
+                    or type(page["page"].get("has_more")) is not bool
+                    or not isinstance(rows, list)
+                    or len(rows) > 200
+                ):
+                    raise ValueError("Malformed response")
+            except ValueError as exc:
+                raise ValueError(f"Mounted source {source} failed. {exc}") from None
+        else:
+            path, table, schema, _ = self.tables[source]
+            try:
+                with closing(connect_read_only(path)) as db:
+                    db.execute("BEGIN")
+                    if inspect_table(db, table, schema) != schema:
+                        raise ValueError(
+                            "Registered column types changed. Review the source before using it."
+                        )
+                    page = select_page(db, table, schema, fields, **options)
+            except (sqlite3.Error, OSError) as exc:
+                raise ValueError("Registered source unavailable. Check schema and filters.") from exc
         runtime.bounded_json(page, 512 * 1024, "Source page")
-        run.reads.append(
-            {
-                "function": "select",
-                "source": source,
-                "rows": len(page.get("items", page.get("rows", []))),
-                "has_more": page["page"]["has_more"],
-            }
-        )
+        trace.pop("error")
+        trace.update(rows=len(page.get("items", page.get("rows", []))), has_more=page["page"]["has_more"])
         return page
 
     def invoke(self, run, recipe, kwargs):
-        body, params, _ = recipe
+        body, params, _, readers = recipe
         runtime.bounded_json(kwargs, runtime.MAX_INPUT, "Arguments")
         if set(kwargs) != set(params) or any(type(kwargs[k]) is not TYPES[t] for k, t in params.items()):
             raise ValueError("Check the saved query's parameters in discover()")
         run.charge()
-        # A separate interpreter, but the same clock, deadline, read and output budgets.
-        # No host functions, other saved APIs or registration methods are visible here.
-        result = run.evaluate(body, {"select": self.reader(run), "around": runtime.around}, params=kwargs)
+        if not readers <= (run.access.readers or frozenset()):
+            raise ValueError("Saved query requires readers not enabled here")
+        # Never inherit a broader set of readers from the caller, or bind other saved programs.
+        native = run.access.native(run, readers)
+        result = run.evaluate(
+            body, {**native, "select": self.reader(run), "around": runtime.around}, params=kwargs
+        )
         runtime.bounded_json(result, runtime.MAX_RESULT, "Saved query result")
         return result
 
@@ -291,18 +374,14 @@ class Snapshot:
 
         return select
 
-    def bindings(self, run):
+    def bindings(self, run, readers):
         def bind(recipe):
             def invoke(**params):
                 return self.invoke(run, recipe, params)
 
             return invoke
 
-        return {"select": self.reader(run), **{k: bind(v) for k, v in self.queries.items()}}
-
-
-class RegisteredRun(runtime.QueryRun):
-    """Explicit registry mode never exposes the auto-detected readers in the same directory."""
-
-    def exports(self):
-        return {**self.backend.bindings(self), "around": runtime.around}
+        return {
+            "select": self.reader(run),
+            **{k: bind(v) for k, v in self.queries.items() if v[3] <= (readers or frozenset())},
+        }
