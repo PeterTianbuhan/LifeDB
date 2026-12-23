@@ -209,6 +209,36 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(409, status)
         self.assertFalse((self.store.batches / batch_id).exists())
 
+    def test_retry_only_needs_absent_or_damaged_files(self):
+        batch, folder = self.make_batch(datetime(2026, 11, 2, 15, tzinfo=TZ))
+        body = (folder / "manifest.json").read_bytes()
+        manifest = json.loads(body)
+        good, damaged, absent = (f["name"] for f in manifest["files"])
+        route = f"/v1/batches/{batch}"
+        for name in (good, damaged):
+            data = (folder / name).read_bytes()
+            if name == damaged:
+                data = bytes(len(data))
+            self.assertEqual(self.request("PUT", route + "/files/" + name, data)[0], 200)
+
+        status, reply = self.request("POST", route + "/commit", body)
+        self.assertEqual(status, 409)
+        missing = json.loads(reply)["files"]
+        self.assertEqual(missing, [damaged, absent])
+        for name in missing:
+            data = (folder / name).read_bytes()
+            self.assertEqual(self.request("PUT", route + "/files/" + name, data)[0], 200)
+        self.assertEqual(self.request("POST", route + "/commit", body)[0], 200)
+
+        # A lost acknowledgement is safe to replay, but a reused ID cannot confirm a different batch.
+        status, reply = self.request("POST", route + "/commit", body)
+        self.assertEqual((status, json.loads(reply)["already"]), (200, "committed"))
+        manifest["files"][0]["sha256"] = "0" * 64
+        status, reply = self.request("POST", route + "/commit", json.dumps(manifest).encode())
+        self.assertEqual(status, 409)
+        self.assertNotIn("files", json.loads(reply))
+        self.assertEqual(json.loads((self.store.batches / batch / "manifest.json").read_bytes()), json.loads(body))
+
     def test_phone_update_is_read_only_scoped_to_a_real_apk(self):
         route = "/v1/updates/android"
         self.assertEqual(404, self.request("GET", route)[0])

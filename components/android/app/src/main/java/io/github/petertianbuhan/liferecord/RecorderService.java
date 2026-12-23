@@ -427,13 +427,15 @@ public final class RecorderService extends Service implements
             return;
         }
         Uploader uploader = new Uploader(Settings.serverUrl(this), Settings.uploadToken(this));
+        List<UploadHistory.Entry> history = UploadHistory.load(this);
         uploadLock.acquire(10 * 60_000L);
         try {
             for (File batch : batches) {
                 if (!Settings.enabled(this,"upload")) break;
                 UploadHistory.Entry entry = UploadHistory.describe(batch);
                 try {
-                    uploader.upload(batch);
+                    boolean retry = history.stream().anyMatch(previous -> previous.batch.equals(entry.batch));
+                    uploader.upload(batch, retry);
                 } catch (IOException error) {
                     UploadHistory.record(this, entry, error);
                     throw error;

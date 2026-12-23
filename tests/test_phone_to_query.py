@@ -25,8 +25,9 @@ class MobileToQueryTest(unittest.TestCase):
         batch = fx.make_batch(datetime(2026, 11, 2, 15, tzinfo=fixture.TZ))
         self.assertEqual(fx.upload(*batch)[0], 200)
         fx.processor.run_once()
-        # A lost commit response makes the phone resend the entire batch.
-        status, body = fx.upload(*batch)
+        # A retry can confirm a lost commit response with the manifest alone.
+        batch_id, folder = batch
+        status, body = fx.request("POST", f"/v1/batches/{batch_id}/commit", (folder / "manifest.json").read_bytes())
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["already"], "committed")
         fx.processor.run_once()

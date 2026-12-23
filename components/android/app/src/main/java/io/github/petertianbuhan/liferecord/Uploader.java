@@ -16,6 +16,8 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * HTTPS client for the LifeRecord server. Blocking; call it from the I/O thread.
@@ -58,26 +60,56 @@ final class Uploader {
     }
 
     /** Uploads one sealed batch. Returns normally only when the server accepted it. */
-    void upload(File batch) throws IOException {
+    void upload(File batch, boolean retry) throws IOException {
         String id = batch.getName();
-        byte[] manifestBytes = Files.readAllBytes(new File(batch, Outbox.MANIFEST).toPath());
+        byte[] manifest = Files.readAllBytes(new File(batch, Outbox.MANIFEST).toPath());
         try {
-            JSONArray files = new JSONObject(new String(manifestBytes, StandardCharsets.UTF_8)).getJSONArray("files");
+            JSONArray files = new JSONObject(new String(manifest, StandardCharsets.UTF_8)).getJSONArray("files");
+            // Only a retry needs a probe. Commit either finishes the batch or names the gaps.
+            Set<String> missing = new HashSet<>();
+            if (retry) {
+                withRetries(() -> commit(id, manifest, files.length(), missing));
+                if (missing.isEmpty()) return;
+            }
             for (int i = 0; i < files.length(); i++) {
                 JSONObject entry = files.getJSONObject(i);
-                File file = new File(batch, entry.getString("name"));
+                String name = entry.getString("name");
+                // Only local manifest entries can name files, never the server response.
+                if (retry && !missing.contains(name)) continue;
+                File file = new File(batch, name);
                 String sha256 = entry.getString("sha256");
                 withRetries(() -> putFile(id, file, sha256));
             }
+            withRetries(() -> commit(id, manifest, files.length(), null));
         } catch (JSONException error) {
             throw new IOException("bad manifest in " + id, error);
         }
-        withRetries(() -> {
-            HttpURLConnection connection = open("/v1/batches/" + encode(id) + "/commit", "POST");
+    }
+
+    private void commit(String id, byte[] manifest, int count, Set<String> missing) throws IOException {
+        HttpURLConnection connection = open("/v1/batches/" + encode(id) + "/commit", "POST");
+        try {
             connection.setRequestProperty("Content-Type", "application/json");
-            send(connection, manifestBytes);
-            expectOk(connection);
-        });
+            send(connection, manifest);
+            if (missing != null && connection.getResponseCode() == 409) {
+                JSONObject reply = new JSONObject(readBody(connection.getErrorStream(), 1024 * 1024));
+                JSONArray names = reply.getJSONArray("files");
+                if (names.length() == 0 || names.length() > count) throw new HttpError(409, "Invalid missing files");
+                for (int i = 0; i < names.length(); i++) missing.add(names.getString(i));
+                return;
+            }
+            checkResponse(connection);
+            JSONObject reply = new JSONObject(readBody(connection.getInputStream(), 16384));
+            if (!Boolean.TRUE.equals(reply.opt("ok")) ||
+                    !("committed".equals(reply.opt("already")) || Integer.valueOf(count).equals(reply.opt("files")))) {
+                throw new IOException("Unconfirmed batch");
+            }
+        } catch (JSONException error) {
+            if (connection.getResponseCode() == 409) throw new HttpError(409, "Batch conflict");
+            throw new IOException("Invalid commit response", error);
+        } finally {
+            connection.disconnect();
+        }
     }
 
     /** One photo. Returns normally only when the server stored it (a duplicate counts). */
@@ -126,17 +158,22 @@ final class Uploader {
     private static String smallResponse(HttpURLConnection connection) throws IOException {
         try {
             checkResponse(connection);
-            try (InputStream in = connection.getInputStream()) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] bytes = new byte[1024];
-                for (int n; (n = in.read(bytes)) >= 0;) {
-                    if (out.size() + n > 16384) throw new IOException("Response too large");
-                    out.write(bytes, 0, n);
-                }
-                return out.toString("UTF-8");
-            }
+            return readBody(connection.getInputStream(), 16384);
         } finally {
             connection.disconnect();
+        }
+    }
+
+    private static String readBody(InputStream stream, int limit) throws IOException {
+        if (stream == null) throw new IOException("Missing server response");
+        try (InputStream in = stream) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] bytes = new byte[1024];
+            for (int n; (n = in.read(bytes)) >= 0;) {
+                if (out.size() + n > limit) throw new IOException("Response too large");
+                out.write(bytes, 0, n);
+            }
+            return out.toString("UTF-8");
         }
     }
 

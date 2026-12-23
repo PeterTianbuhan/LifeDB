@@ -148,7 +148,7 @@ final class UploadHistory {
                 return "token 不对，服务器不认";
             }
             if (code == 409) {
-                return "服务器校验没通过，会整批重传";
+                return "服务器校验没通过，稍后会重新核对文件";
             }
             if (code >= 500) {
                 return "服务器出错了（HTTP " + code + "）";

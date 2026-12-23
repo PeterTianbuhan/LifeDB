@@ -2,7 +2,7 @@
 
 Phone (upload token, header Authorization: Bearer):
   PUT  /v1/batches/{batch}/files/{name}     body = file bytes, header X-Sha256 if the phone has it
-  POST /v1/batches/{batch}/commit           body = manifest.json
+  POST /v1/batches/{batch}/commit           body = manifest.json, 409 lists missing or mismatched files
   POST /v1/heartbeat                        body = status JSON
 
 the client (read token, header Authorization: Bearer):
@@ -584,20 +584,31 @@ def make_handler(config: Config):
             if body is None:
                 return
             final = store.batches / batch
-            if final.exists():
-                return self._send(HTTPStatus.OK, {"ok": True, "already": "committed"})
             try:
                 manifest = json.loads(body)
                 files = manifest["files"]
-            except (json.JSONDecodeError, KeyError, TypeError):
+                if not isinstance(files, list) or not files or not all(
+                        isinstance(f, dict) and isinstance(f.get("name"), str) and
+                        f["name"] != "manifest.json" and FILE_RE.fullmatch(f["name"]) for f in files):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
                 return self._send(HTTPStatus.BAD_REQUEST, {"error": "bad manifest"})
+            if final.exists():
+                # An acknowledgement can let the phone delete its last local copy.
+                try:
+                    previous = json.loads((final / "manifest.json").read_bytes())
+                except (OSError, ValueError):
+                    previous = None
+                if previous != manifest:
+                    return self._send(HTTPStatus.CONFLICT, {"error": "batch manifest differs"})
+                return self._send(HTTPStatus.OK, {"ok": True, "already": "committed"})
             incoming = store.incoming / batch
             missing = []
             for entry in files:
-                name = entry.get("name", "")
+                name = entry["name"]
                 path = incoming / name
-                if not FILE_RE.match(name) or not path.is_file() or path.stat().st_size != entry.get("bytes") \
-                        or sha256_file(path) != entry.get("sha256"):
+                if (not path.is_file() or path.stat().st_size != entry.get("bytes")
+                        or sha256_file(path) != entry.get("sha256")):
                     missing.append(name)
             if missing:
                 return self._send(HTTPStatus.CONFLICT, {"error": "files missing or different", "files": missing})
