@@ -1,0 +1,109 @@
+<resources>
+    <string name="app_name">生活记录</string>
+
+    <!-- status card -->
+    <string name="duration_hours_minutes">%1$d 小时 %2$d 分</string>
+    <string name="duration_minutes">%1$d 分钟</string>
+    <string name="action_start">开始记录</string>
+
+    <string name="duration_seconds">%1$d 秒</string>
+    <string name="settings_hint">%1$s  ›</string>
+    <string name="album_state">%1$s\n%2$s%3$s</string>
+
+    <!-- mark -->
+    <string name="action_mark">标记此刻</string>
+    <string name="notification_marked">已标记这一刻</string>
+
+    <!-- to do -->
+    <string name="todo_title">运行检查</string>
+    <string name="todo_none">不用做什么</string>
+    <string name="todo_none_hint">权限和后台运行已配置。</string>
+    <string name="todo_killed">记录被系统停掉了</string>
+    <string name="todo_killed_hint">你没有点停止，是系统清掉的。点开始接着记。</string>
+    <string name="todo_mic">麦克风没有声音进来</string>
+    <string name="todo_mic_hint">可能是系统收回了权限。重新开始一次。</string>
+    <string name="todo_upload">上传连着失败了 %1$d 次</string>
+    <string name="todo_upload_hint">最近一次：%1$s。数据还在手机上，不会丢。用流量时，看看 设置 → 移动网络 → 流量管理 → 智能省流量 有没有关。</string>
+    <string name="todo_server">还没填服务器</string>
+    <string name="todo_server_hint">数据先存在手机上，填好以后一起传</string>
+    <string name="action_go">去设置</string>
+    <string name="action_fill">去填</string>
+    <string name="action_restart">重新开始</string>
+
+    <!-- setup -->
+    <string name="setup_battery">允许后台运行</string>
+    <string name="setup_battery_hint">关掉电池优化</string>
+    <string name="setup_notices">允许读取付款通知</string>
+    <string name="setup_notices_hint">只留支付、订单和银行短信</string>
+    <string name="setup_startup">应用启动管理改成手动</string>
+    <string name="setup_startup_hint">三个开关都打开，不然系统会把它清掉</string>
+    <string name="setup_startup_done">设好了</string>
+    <string name="startup_found">找到「生活记录」，关掉自动管理，三个开关都打开。回来点「设好了」。</string>
+    <string name="startup_fallback">在设置顶部搜「应用启动管理」，找到「生活记录」，关掉自动管理，三个开关都打开。</string>
+    <string name="notice_access_hint">在列表里打开「生活记录」。开关是灰的话，先到 设置 → 应用 → 生活记录 → 右上角 ⋮ → 允许受限制的设置。</string>
+
+    <!-- mode -->
+
+    <!-- upload -->
+    <string name="upload_title">上传</string>
+    <string name="upload_never">还没传过</string>
+    <string name="upload_never_hint">每个整点过 1 分钟，把上一小时的记录传上去。</string>
+    <string name="upload_next">下次上传 %1$s</string>
+    <string name="upload_pending">手机上还有 %1$d 批等着传</string>
+    <string name="upload_ok_suffix"> 已传上去</string>
+    <string name="upload_failed_suffix"> 没传上去</string>
+    <string name="upload_failed_detail">%1$s。已经试了 %2$d 次，会自动再试</string>
+    <string name="upload_audio_only">停止前的录音</string>
+    <string name="upload_audio_range">录音 %1$s–%2$s</string>
+    <string name="upload_waiting_wifi">%1$d 批录音等 Wi-Fi</string>
+    <string name="upload_audio">录音 %1$d 段</string>
+    <string name="upload_no_audio">没有录音</string>
+    <string name="upload_locations">位置 %1$d 个</string>
+    <string name="upload_payments">付款 %1$d 条</string>
+    <string name="upload_marks">标记 %1$d 个</string>
+    <string name="upload_started">开始上传</string>
+    <string name="upload_needs_running">先开始记录</string>
+    <string name="action_upload_now">现在传</string>
+    <string name="upload_not_configured">还没填服务器，数据先存在手机上</string>
+
+    <!-- server -->
+    <string name="server_title">服务器</string>
+    <string name="server_none">没填</string>
+    <string name="action_edit">修改</string>
+    <string name="action_save_server">保存</string>
+    <string name="token_hint">上传 token</string>
+    <string name="server_saved">已保存</string>
+    <string name="server_needs_https">地址要以 https:// 开头</string>
+
+    <string name="need_permission">至少要允许麦克风或位置中的一项</string>
+    <string name="privacy_note">开启上传后，记录会传到你的服务器。原始音频也可能保存在你配置的转写设备上。关闭自动上传会暂停后续批次，已经发出的内容不会撤回。相册备份单独管理。</string>
+
+    <!-- service notifications -->
+    <string name="channel_status">记录状态</string>
+    <string name="channel_problem">记录出了问题</string>
+    <string name="notification_title">生活记录</string>
+    <string name="notification_running">正在记录</string>
+    <string name="problem_title">生活记录需要你点一下</string>
+    <string name="problem_microphone_blocked">麦克风只收到静音，可能是系统收回了权限。打开 App 停止再开始。</string>
+    <string name="problem_restart_blocked">记录被系统停掉了，后台没法自己恢复。点这里打开 App，再点开始。</string>
+
+    <string name="notice_listener_label">生活记录：付款通知</string>
+    <string name="channel_photos">照片</string>
+    <string name="photo_share_title">分享到生活记录</string>
+    <string name="photo_share_count">%1$d 张照片</string>
+    <string name="photo_note_hint">备注，比如午饭（可选）</string>
+    <string name="photo_send">上传</string>
+    <string name="photo_queued">已加入上传</string>
+    <string name="photo_none">没有读到照片</string>
+    <string name="photo_too_big">超过 20 MB 的照片没有加入上传</string>
+    <string name="photo_uploading">正在上传照片</string>
+    <string name="photo_uploaded">已上传 %1$d 张照片</string>
+    <string name="photo_uploaded_partial">已上传 %1$d 张，剩下的会再试</string>
+    <string name="photo_uploaded_mixed">已上传 %1$d 张，%2$d 张没有收</string>
+    <string name="photo_rejected">%1$d 张照片服务器没有收</string>
+    <string name="photo_failed">照片没传上去，会再试</string>
+
+    <string name="tile_label">生活记录</string>
+    <string name="tile_on">记录中</string>
+    <string name="tile_off">已停止</string>
+</resources>

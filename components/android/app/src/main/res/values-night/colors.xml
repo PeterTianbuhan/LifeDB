@@ -1,0 +1,17 @@
+<resources>
+    <color name="paper">#10191C</color>
+    <color name="card">#1B282D</color>
+    <color name="card_line">#2C3C41</color>
+    <color name="ink">#F0FAF9</color>
+    <color name="ink_soft">#B3C7C8</color>
+    <color name="ink_faint">#95A9A9</color>
+    <color name="field">#28393E</color>
+    <color name="good">#7CD8C7</color>
+    <color name="good_wash">#1E3937</color>
+    <color name="switch_on">#29998C</color>
+    <color name="switch_off">#44565B</color>
+    <color name="warn">#E0B060</color>
+    <color name="bad">#E08A73</color>
+    <color name="bad_wash">#3C2620</color>
+    <color name="ripple">#26ECE8DE</color>
+</resources>

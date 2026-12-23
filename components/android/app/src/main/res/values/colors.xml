@@ -1,0 +1,18 @@
+<resources>
+    <!-- Paper and ink, like a notebook page. -->
+    <color name="paper">#F0F5F5</color>
+    <color name="card">#FFFFFF</color>
+    <color name="card_line">#E4EDEC</color>
+    <color name="ink">#142D32</color>
+    <color name="ink_soft">#5E7276</color>
+    <color name="ink_faint">#6D8185</color>
+    <color name="field">#EBF1F1</color>
+    <color name="good">#126C66</color>
+    <color name="good_wash">#DFF2ED</color>
+    <color name="switch_on">#188479</color>
+    <color name="switch_off">#CCD7D8</color>
+    <color name="warn">#B7832A</color>
+    <color name="bad">#B0533C</color>
+    <color name="bad_wash">#F4E0DA</color>
+    <color name="ripple">#1A1E2420</color>
+</resources>

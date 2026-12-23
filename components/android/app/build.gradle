@@ -1,0 +1,37 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace "io.github.petertianbuhan.liferecord"
+    compileSdk 37
+
+    defaultConfig {
+        applicationId "io.github.petertianbuhan.liferecord"
+        minSdk 31
+        targetSdk 37
+        versionCode 23
+        versionName "2.11.1"
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+
+    lint {
+        disable "AndroidGradlePluginVersion"
+    }
+}
+
+dependencies {
+    testImplementation "junit:junit:4.13.2"
+}

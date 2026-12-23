@@ -1,0 +1,5 @@
+# Optional. The HTTP server itself uses only the Python standard library.
+# Silero VAD and the SenseVoice backend (install separately):
+numpy
+onnxruntime
+sherpa-onnx==2.0.1
