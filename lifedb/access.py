@@ -8,9 +8,7 @@ def discover(query, catalog, *, sources, unavailable, usage, summaries=None, ali
     q = query.strip().casefold()
     if q in {"sources", "来源"}:
         return {"sources": sources}
-    names = (
-        summaries if summaries is not None else {name: info["description"] for name, info in catalog.items()}
-    )
+    names = {k: (summaries or {}).get(k, v["description"]) for k, v in catalog.items()}
     answer = {"unavailable": list(unavailable)} if unavailable else {}
     if not q:
         return {**answer, "functions": names, "usage": usage}
@@ -46,17 +44,6 @@ def reader_scope(registry, readers, known):
     if not scope <= set(known):
         raise ValueError("Unknown built-in source. Check the host's source catalog.")
     return scope
-
-
-def _scoped(names, readers):
-    if readers is None:
-        return set(names)
-    allowed = set(readers) | {"around"}
-    if "messages" in readers:
-        allowed.add("contexts")
-    if readers:
-        allowed.add("timeline")
-    return set(names) & allowed
 
 
 def _page_function(name):
@@ -118,10 +105,14 @@ class Access:
         self.hourly = frozenset(hourly)
 
     def names(self, names, readers):
-        allowed = _scoped(names, readers)
-        if readers is not None and not self.hourly.intersection(readers):
-            allowed.discard("timeline")
-        return allowed
+        if readers is None:
+            return set(names)
+        allowed = set(readers) | {"around"}
+        if "messages" in readers:
+            allowed.add("contexts")
+        if self.hourly.intersection(readers):
+            allowed.add("timeline")
+        return allowed.intersection(names)
 
     def discover(self, query, catalog, *, sources, unavailable, usage, summaries=None, aliases=None):
         names = self.names(catalog, self.readers)
@@ -155,7 +146,7 @@ class Access:
                     else:
                         sources[name] = {**info, "via": "select"}
             extra = self.snapshot.functions(self.readers)
-            if (set(extra) & set(details)) - {"around"}:
+            if extra.keys() & details.keys():
                 raise ValueError("Conflicting query names")
             details = {**extra, **details}
             usage = (
@@ -163,14 +154,13 @@ class Access:
                 "Filters on mounted tables go to their hosts. 16 reads, 24 KiB result. "
                 "today/yesterday use UTC+8. Check each table's clock."
             )
-        labels = {k: (summaries or {}).get(k, v["description"]) for k, v in details.items()}
         return discover(
             query,
             details,
             sources=sources,
             unavailable=unavailable,
             usage=usage,
-            summaries=labels,
+            summaries=summaries,
             aliases=aliases,
         )
 

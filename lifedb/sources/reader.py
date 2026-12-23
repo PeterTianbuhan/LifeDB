@@ -1,4 +1,4 @@
-"""Small shared contract for time ranges and keyset pagination."""
+"""Small shared contract for time ranges, hourly counts and keyset pagination."""
 
 from __future__ import annotations
 
@@ -14,6 +14,32 @@ from ..mcp_common import (
     scope_hash,
     string_arg,
 )
+
+
+def hourly_counts(table, column, *, group=None, where="", unit=None):
+    """Count a trusted catalog's rows per hour. SQL identifiers never come from a query."""
+
+    def read(db, source, start, end, now):
+        by = f"substr({column}, 12, 2)"
+        bounds = (start.isoformat(), end.isoformat())
+        if source.millis:
+            by = f"strftime('%H', {column}/1000, 'unixepoch', '+8 hours')"
+            bounds = (int(start.timestamp()) * 1000, int(end.timestamp()) * 1000)
+        if group:
+            by += ", " + group
+        extra = f" AND ({where})" if where else ""
+        query = f"SELECT {by}, COUNT(*) FROM {table} WHERE {column}>=? AND {column}<?{extra} GROUP BY {by}"
+        result = {}
+        for hour, *keys, count in db.execute(query, bounds):
+            result.setdefault(int(hour), {})[keys[0] if keys else source.name] = count
+        newest = db.execute(
+            f"SELECT MAX({column}) FROM {table} WHERE {column} IS NOT NULL{extra}"
+        ).fetchone()[0]
+        if source.millis and newest is not None:
+            newest = datetime.fromtimestamp(newest / 1000, LOCAL_TZ).isoformat()
+        return result, {"newest": newest, **({"unit": unit} if unit else {})}
+
+    return read
 
 
 def definition(name, title, description, properties):

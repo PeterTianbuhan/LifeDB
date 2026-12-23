@@ -1,5 +1,8 @@
 import json
+import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -30,6 +33,37 @@ class RegistryTest(unittest.TestCase):
             "walk", "fieldnotes.sqlite", "visits", ["id", "place", "birds"], "Bird sightings"
         )
         self.body = """select("walk",["id"],where=[["place","=",params["place"]]],order_by=["-birds","id"])["items"]"""
+
+    def test_only_registered_tables_need_no_builtins(self):
+        # Copy only the query engine. The optional catalog, readers and collectors are absent.
+        package = self.root / "lifedb"
+        package.mkdir()
+        src = Path(__file__).resolve().parents[1] / "lifedb"
+        for name in ("__init__", "code", "access", "registry", "runtime", "mcp_common"):
+            shutil.copyfile(src / f"{name}.py", package / f"{name}.py")
+        subprocess.run(
+            [
+                sys.executable,
+                "-IB",
+                "-c",
+                """
+import sys
+from pathlib import Path
+root = Path.cwd()
+sys.path.insert(0, str(root))
+from lifedb import CodeMode
+from lifedb.registry import Registry
+reg = Registry(root / "catalog.sqlite", root)
+db = CodeMode(root, registry=reg)
+assert set(db.discover()["functions"]) == {"around", "select"}
+reg.save("birds", 'select("walk", ["birds"], order_by=["id"])["items"]', {}, "Birds", run=db.new_run())
+assert db.execute("api_birds()")["result"] == [{"birds": 4}, {"birds": 1}, {"birds": 2}]
+assert set(db.discover("sources")["sources"]) == {"walk"}
+""",
+            ],
+            cwd=self.root,
+            check=True,
+        )
 
     def test_sql_projection_and_paging(self):
         opened = set()

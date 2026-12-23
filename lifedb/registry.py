@@ -8,6 +8,7 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 
 from . import runtime
@@ -276,13 +277,7 @@ class Snapshot:
         return info
 
     def functions(self, readers):
-        result = {
-            "select": SELECT_HELP,
-            "around": {
-                "description": "A UTC+8 interval around an instant",
-                "parameters": {"at": "ISO timestamp", "minutes": "1..1440"},
-            },
-        }
+        result = {"select": SELECT_HELP}
         for name, (_, params, desc, required) in self.queries.items():
             if required <= (readers or frozenset()):
                 result[name] = {"description": desc, "parameters": params, "required": list(params)}
@@ -342,17 +337,9 @@ class Snapshot:
             raise ValueError("Saved query requires readers not enabled here")
         # Never inherit a broader set of readers from the caller, or bind other saved programs.
         native = run.access.native(run, readers)
-        result = run.evaluate(
-            body, {**native, "select": self.reader(run), "around": runtime.around}, params=kwargs
-        )
+        result = run.evaluate(body, {**native, "select": partial(self.select, run)}, params=kwargs)
         runtime.bounded_json(result, runtime.MAX_RESULT, "Saved query result")
         return result
-
-    def reader(self, run):
-        def select(source, fields, **options):
-            return self.select(run, source, fields, **options)
-
-        return select
 
     def bindings(self, run, readers):
         def bind(recipe):
@@ -362,6 +349,6 @@ class Snapshot:
             return invoke
 
         return {
-            "select": self.reader(run),
+            "select": partial(self.select, run),
             **{k: bind(v) for k, v in self.queries.items() if v[3] <= (readers or frozenset())},
         }

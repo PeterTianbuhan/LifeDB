@@ -85,10 +85,7 @@ class QueryRun:
         """Return the next page as a plain dict. The host owns all I/O and authorization."""
         raise NotImplementedError
 
-    def read(self, name, args):
-        return self.fetch(name, args, self.catalog[name]["parameters"])
-
-    def fetch(self, name, args, parameters):
+    def fetch(self, name, args, parameters, *, merge_page=None):
         """Apply common arguments, account for every page and keep a single read trace."""
         bounded_json(args, MAX_INPUT, "Arguments")
         if "date" in args and "since" in parameters and "until" in parameters:
@@ -120,12 +117,8 @@ class QueryRun:
             else:
                 combined["items"].extend(data["items"])
                 combined["page"] = dict(page, returned=len(combined["items"]))
-                if "window" in data:
-                    combined["window"]["until"] = data["window"]["until"]
-                    known = {p["place"] for p in combined.get("places", [])}
-                    combined.setdefault("places", []).extend(
-                        p for p in data.get("places", []) if p["place"] not in known
-                    )
+                if merge_page is not None:
+                    merge_page(combined, data)
             if not page.get("has_more") or page.get("next_cursor") is None:
                 break
             args["cursor"] = page["next_cursor"]

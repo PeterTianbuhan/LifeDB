@@ -662,6 +662,37 @@ def summarize(
     return items
 
 
+def hourly(db, source, start, end, now):
+    """A timeline keeps counts and device state, never locations or speech text."""
+    fields = (
+        "recorded_minutes", "steps", "screen_minutes", "speech_lines", "notice_count",
+        "device_unlocks", "battery_first", "battery_last", "charging_last",
+        "network_last", "vpn_last", "app_resumes",
+    )
+    counts = {}
+    for row in summarize(db, start, end, False, ms(now)):
+        brief = {k: row[k] for k in fields if k in row}
+        if row.get("top_apps"):
+            brief["top_apps"] = row["top_apps"][:3]
+        if row.get("mark_count"):
+            brief["marks"] = row["mark_count"]
+        counts[int(row["start"][11:13])] = {source.name: brief}
+    info = coverage(db, ms(now))
+    return counts, {
+        "newest": info["to"],
+        "collected_at": info["collected_at"],
+        **({"warning": info["warning"]} if info.get("warning") else {}),
+    }
+
+
+def merge_page(combined, page):
+    """Only summaries carry an effective time window and a dictionary of places."""
+    if "window" in page:
+        combined["window"]["until"] = page["window"]["until"]
+        known = {p["place"] for p in combined["places"]}
+        combined["places"].extend(p for p in page["places"] if p["place"] not in known)
+
+
 def event_cursor(scope, t, rowid):
     # The clock and row identifier remain exact, even for simultaneous events.
     tag = bytes.fromhex(scope_hash(scope, [t, rowid]))

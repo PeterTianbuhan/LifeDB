@@ -56,6 +56,28 @@ class LocalTest(unittest.TestCase):
         self.assertEqual({x["status"] for x in daily["coverage"].values()}, {"ok"})
         self.assertEqual({p: p.read_bytes() for p in self.root.iterdir()}, old)
 
+    def test_phone_windows_merge_and_other_readers_ignore_similar_metadata(self):
+        demo.create(self.root)
+        page = self.ask(f"phone(date='{demo.DAY}', limit=4, pages=3)")
+        same = self.ask(f"phone(date='{demo.DAY}', limit=12)")
+        self.assertEqual(page, same)
+        self.assertEqual(page["items"][0]["speech_lines"], 1)
+        self.assertTrue(page["window"]["until"].startswith(demo.DAY + "T12:"))
+
+        # A different reader can use "window" without adopting the phone's place format.
+        run = self.db.new_run()
+        pages = iter(
+            [
+                {"window": "one", "items": [1], "page": {"has_more": True, "next_cursor": 1}},
+                {"window": "two", "items": [2], "page": {"has_more": False}},
+            ]
+        )
+        run.read_page = lambda name, args: next(pages)
+        result = run.fetch("example", {"pages": 2}, {"cursor": {}})
+        self.assertEqual(result["items"], [1, 2])
+        self.assertEqual(result["window"], "one")
+        self.assertNotIn("places", result)
+
     def test_attribution_context_and_join(self):
         demo.create(self.root)
         hits = self.ask("messages(keyword='看鸟')['items']")

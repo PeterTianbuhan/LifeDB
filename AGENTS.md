@@ -36,6 +36,6 @@ ctx
 
 看 [components/AGENTS.md](components/AGENTS.md) 选现成的部件。使用者有自己的采集方式时，可以只做格式转换。索引的最小例子在 `lifedb/demo.py`，各来源的字段和时间语义以 `lifedb/sources/` 为准。
 
-只有在已有的字段查询难以表达来源特有的语义时才需要专门写读取器。可以参考 `highlights.py` 写只读查询和参数说明，在 `lifedb/catalog.py` 的 `BUILTINS` 用 `indexed` 注册。声明文件名、时间字段含义、统计查询、返回字段和例子。要参与时间线再填 `hourly`，毫秒时间戳标记 `millis=True`。表名和列名由代码指定，用户输入用绑定参数。用合成数据测缺库、空结果、分页、同一时刻多条记录和跨日边界。
+只有在已有的字段查询难以表达来源特有的语义时才需要专门写读取器。可以参考 `highlights.py` 写只读查询和参数说明，在 `lifedb/catalog.py` 的 `BUILTINS` 用 `indexed` 注册。声明文件名、时间含义、索引表和时间列、返回字段和例子。状态统计和每小时计数共用这对表名、列名。毫秒时间戳标记 `millis=True`。需要特殊汇总时由读取器提供 `hourly`，多页附加信息由 `merge_page` 合并。表名和列名由代码指定，用户输入用绑定参数。用合成数据测缺库、空结果、分页、同一时刻多条记录和跨日边界。
 
 在根目录跑 `python -m unittest discover -s tests`。比较查询拆法用 `python -m experiments.queries`，见 [实验记录](experiments/NOTES.md)。

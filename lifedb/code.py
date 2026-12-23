@@ -9,18 +9,19 @@ from pathlib import Path
 
 from . import runtime
 from .access import Access, reader_scope
-from .catalog import HOURLY, SOURCES, functions
 from .mcp_common import LOCAL_TZ, connect_read_only
-from .sources import messages
-from .timeline import timeline
 
 
 class QueryRun(runtime.QueryRun):
+    def read(self, name, args):
+        source = self.backend.sources[name]
+        return self.fetch(name, args, source.help["parameters"], merge_page=source.merge_page)
+
     def read_page(self, name, args):
         try:
             with closing(connect_read_only(self.backend.paths[name])) as db:
                 db.execute("BEGIN")
-                page = SOURCES[name].search(db, args)
+                page = self.backend.sources[name].search(db, args)
         except (sqlite3.Error, OSError) as e:
             raise ValueError(f"Cannot read {name}. Check status() and the local schema.") from e
         runtime.bounded_json(page, 512 * 1024, "Source page")
@@ -29,7 +30,7 @@ class QueryRun(runtime.QueryRun):
     def status(self):
         self.charge()
         summary = {}
-        for name, source in SOURCES.items():
+        for name, source in self.backend.sources.items():
             if name not in self.catalog:
                 summary[name] = {"status": "missing"}
                 continue
@@ -45,6 +46,8 @@ class QueryRun(runtime.QueryRun):
         return {"datasets": summary}
 
     def contexts(self, message_ids, **kwargs):
+        from .sources import messages
+
         self.charge()
         runtime.bounded_json([message_ids, kwargs], runtime.MAX_INPUT, "Arguments")
         with closing(connect_read_only(self.backend.paths["messages"])) as db:
@@ -57,13 +60,15 @@ class QueryRun(runtime.QueryRun):
         return value
 
     def overview(self, date=None, sources=None):
+        from .timeline import timeline
+
         self.charge()
         value = timeline(
             self.backend.paths,
             self.now.date().isoformat() if date is None else date,
             sources,
             self.now,
-            hourly=HOURLY,
+            hourly=self.backend.hourly,
         )
         self.reads.append(
             {
@@ -75,35 +80,75 @@ class QueryRun(runtime.QueryRun):
         return value
 
     def exports(self):
-        exports = {name: self.binding(name) for name in SOURCES if name in self.catalog}
-        helpers = {
-            "timeline": self.overview,
-            "around": runtime.around,
-            "contexts": self.contexts,
-            "status": self.status,
-        }
-        exports.update({k: v for k, v in helpers.items() if k in self.catalog})
+        exports = {name: self.binding(name) for name in self.catalog}
+        exports.update(super().exports(), timeline=self.overview, status=self.status)
+        if "messages" in self.catalog:
+            exports["contexts"] = self.contexts
         return exports
 
 
 class CodeMode:
     def __init__(self, directory: Path, *, registry=None, readers=None):
         self.registry = registry
-        self.readers = reader_scope(registry, readers, SOURCES)
+        # A registered table needs no native readers, even at import time.
+        known = {}
+        if registry is None or readers is not None:
+            from .catalog import SOURCES
+
+            known = SOURCES
+        self.readers = reader_scope(registry, readers, known)
+        self.sources = {n: s for n, s in known.items() if self.readers is None or n in self.readers}
+        self.hourly = {n: s for n, s in self.sources.items() if s.hourly}
         root = Path(directory).expanduser().resolve(strict=True)
         if not root.is_dir():
             raise ValueError("Expected a directory of LifeDB indexes")
-        self.paths = {
-            name: root / s.filename
-            for name, s in SOURCES.items()
-            if self.readers is None or name in self.readers
+        self.paths = {n: root / s.filename for n, s in self.sources.items()}
+
+    def _descriptions(self, available):
+        result = {
+            "timeline": {
+                "description": "Activity by hour, including missing/unreadable sources. UTC+8.",
+                "parameters": {"date": "YYYY-MM-DD", "sources": list(self.hourly)},
+                "example": "timeline(date=yesterday)",
+            },
+            "around": {
+                "description": "Make a time window on both sides of an instant.",
+                "parameters": {"at": "ISO timestamp", "minutes": "1..1440 each side"},
+                "example": "around('2026-04-08T09:15:00+08:00')",
+            },
+            "status": {
+                "description": "Count, latest timestamp and availability per index.",
+                "parameters": {},
+                "example": "status()",
+            },
+            "contexts": {
+                "description": "Same-chat windows sharing overlapping messages. Keep quotes distinct.",
+                "parameters": {
+                    "message_ids": "1..20 ids",
+                    "before": "0..10",
+                    "after": "0..10",
+                    "max_chars": "1..1000",
+                },
+                "example": "contexts([m['id'] for m in messages(limit=3)['items']])",
+            },
         }
+        if "messages" not in available:
+            del result["contexts"]
+        for name in available:
+            source = self.sources[name]
+            params = dict(source.help["parameters"])
+            if "since" in params and "until" in params:
+                params["date"] = "YYYY-MM-DD in UTC+8, instead of since/until"
+            if "cursor" in params:
+                params["pages"] = "1..8, each counts as a read"
+            result[name] = {**source.help, "parameters": params, "clock": source.clock}
+        return result
 
     def access(self):
-        return Access(self.registry, self.readers, HOURLY)
+        return Access(self.registry, self.readers, self.hourly)
 
     def new_run(self):
-        return QueryRun(self, functions(self.available()), access=self.access())
+        return QueryRun(self, self.available(), access=self.access())
 
     def available(self):
         return [n for n, p in self.paths.items() if p.is_file() and not p.is_symlink()]
@@ -112,12 +157,12 @@ class CodeMode:
         names = self.available()
         return self.access().discover(
             query,
-            functions(names),
+            self._descriptions(names),
             sources={
                 n: {"clock": s.clock, "available": n in names, "timeline": bool(s.hourly)}
-                for n, s in SOURCES.items()
+                for n, s in self.sources.items()
             },
-            unavailable=[k for k in SOURCES if k not in names],
+            unavailable=[k for k in self.sources if k not in names],
             usage="Call discover with a function name. Use keyword arguments. today/yesterday use UTC+8. [since,until). Last expression is JSON. Check reads for more pages.",
         )
 
