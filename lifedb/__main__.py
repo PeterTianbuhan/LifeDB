@@ -1,6 +1,7 @@
 """Explicit import commands are separate from the read-only tools."""
 
 import argparse
+import json
 import os
 import sqlite3
 import sys
@@ -9,6 +10,7 @@ from pathlib import Path
 
 from .code import CodeMode
 from .mcp_common import json_text
+from .registry import Registry
 from .stdio import serve
 
 
@@ -19,11 +21,27 @@ def main():
             stream.reconfigure(encoding="utf-8")
     cli = argparse.ArgumentParser(prog="python -m lifedb")
     cli.add_argument("--data", type=Path, help="Explicit directory of indexes")
+    cli.add_argument(
+        "--registry", type=Path, help="Opt into an explicit host-managed catalog outside the source tree"
+    )
     modes = cli.add_subparsers(dest="command", required=True)
     modes.add_parser("demo", help="Generate fictional data and run one query")
     modes.add_parser("serve", help="Read-only MCP stdio")
     modes.add_parser("discover").add_argument("query", nargs="?", default="")
     modes.add_parser("execute").add_argument("code", nargs="?")
+    register = modes.add_parser("register-source", help="Allow selected fields of a local table")
+    register.add_argument("--file", required=True)
+    register.add_argument("--table", required=True)
+    register.add_argument("--fields", required=True, help="Comma-separated allowlist")
+    save = modes.add_parser(
+        "save-query", help="Validate a named Monty query against one set of example arguments"
+    )
+    save.add_argument("--script", type=Path, required=True)
+    save.add_argument("--example", required=True, help="JSON object, used for type checking, never saved")
+    for mode in (register, save):
+        mode.add_argument("name")
+        mode.add_argument("--description", required=True)
+        mode.add_argument("--replace", action="store_true")
     for name in ("index-chat", "index-git", "index-phone"):
         mode = modes.add_parser(name)
         mode.add_argument("source", type=Path)
@@ -46,7 +64,28 @@ def main():
         return
     if directory is None:
         cli.error("--data is required")
-    if args.command.startswith("index-"):
+    if args.command in ("register-source", "save-query"):
+        if args.registry is None:
+            cli.error("--registry is required for catalog changes")
+        registry = Registry(args.registry, directory)
+        if args.command == "register-source":
+            result = registry.register(
+                args.name,
+                args.file,
+                args.table,
+                [k.strip() for k in args.fields.split(",")],
+                args.description,
+                replace=args.replace,
+            )
+        else:
+            result = registry.save(
+                args.name,
+                args.script.read_text(encoding="utf8"),
+                json.loads(args.example),
+                args.description,
+                replace=args.replace,
+            )
+    elif args.command.startswith("index-"):
         directory.mkdir(parents=True, exist_ok=True)
         if args.command == "index-chat":
             from .sources import messages
@@ -72,7 +111,7 @@ def main():
 
             result = phone.collect(directory / "liferecord.sqlite", args.source)
     else:
-        client = CodeMode(directory)
+        client = Registry(args.registry, directory) if args.registry else CodeMode(directory)
         if args.command == "serve":
             return serve(client)
         result = (

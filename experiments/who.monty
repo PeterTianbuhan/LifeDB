@@ -1,0 +1,9 @@
+p = select("talk", fields=["sender_id", "id"],
+           where=[["sender_text","contains",params["word"]], ["sent_at",">=",params["since"]]],
+           order_by=["-sent_at","-id"],limit=200)
+if p["page"]["has_more"]:
+    raise ValueError("Narrow the time window")
+latest = {}
+for row in p["items"]:
+    latest.setdefault(row["sender_id"],row["id"])
+latest

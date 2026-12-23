@@ -4,23 +4,13 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .catalog import HOURLY, Source
 from .mcp_common import LOCAL_TZ, connect_read_only
+from .runtime import day_range
 from .sources import phone
-
-
-def day_range(value: str) -> tuple[datetime, datetime]:
-    try:
-        d = date.fromisoformat(value)
-        if d.isoformat() != value:
-            raise ValueError
-        start = datetime(d.year, d.month, d.day, tzinfo=LOCAL_TZ)
-        return start, start + timedelta(days=1)
-    except (ValueError, TypeError, OverflowError):
-        raise ValueError("date must be YYYY-MM-DD (Asia/Shanghai)") from None
 
 
 def _counts(db, source: Source, start, end):
